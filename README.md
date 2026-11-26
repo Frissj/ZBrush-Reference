@@ -57,6 +57,7 @@ All controls are under **ZPlugin > JRef**.
 | Reset | Snaps to the Front view lined up with its image. Also resets Gamma, Saturation and every image's Adjust Image size and position. Asks first, since it can't be undone. |
 | Swap Side | Moves the PureRef panel to the other side of the canvas. Only shown in PureRef. |
 | Adjust Image | Moves and scales the current image to line it up with the model. Only shown in Classic. |
+| Auto Fit to Model | In Classic, fits the current reference silhouette to the visible model, searching scale, position and rotation across the available CPU cores. Snap to the matching view, show the whole model and let the canvas settle first. Works best with a plain photo background. Saves the placement with the project; turn on Adjust Image and press Ctrl+Z to undo. |
 | Anchor | Records the current zoom and position as the 1:1 match with the image. |
 | Views | **Load** and **Remove** each view's image. The trash can (Remove) shows only once a view has an image. |
 | Image | **Gamma** and **Saturation** of the images; **Model Opacity** lets the reference show through the model in Classic. **Placement** holds the current image's **Height**, **Width**, **X**, **Y** and **Turn**. |
@@ -65,6 +66,13 @@ All controls are under **ZPlugin > JRef**.
 | Project | **Open Project** opens a saved JRef project. **Snapshot** saves what the overlay captured and drew, for reporting a problem. **About** shows the running build. |
 
 ## Projects
+
+Auto Fit uses the loaded photo and ZBrush's current canvas depth directly;
+it does not need Python, an exported OBJ, or intermediate `.npy` files. It
+fits a uniform image scale, position and turn. It does not perform 3D ICP or
+match internal facial landmarks. Busy backgrounds, different crops and
+different model/photo silhouettes may need manual adjustment. A failed fit
+leaves the previous placement in place and shows a short explanation.
 
 The first image you load starts a project: a `JRef` folder next to that image.
 It holds copies of the images, each view's outline and your settings. You can
@@ -125,6 +133,12 @@ newer build here.
 - If the image doesn't follow the camera after a ZBrush restart, press
   **Overlay** again. JRef searches ZBrush's memory for the camera when the
   overlay starts. That takes about a second.
+- If every camera rotation copy becomes invalid, JRef clears the tracking
+  lock and shows a notice to press **Overlay** again. The camera probe now
+  refreshes each test view before reading it and checks that candidate
+  matrices match the reported angles, rather than accepting any matrix
+  that changed. Its final redraw has a short grace period so valid camera
+  copies are not discarded as idle brush matrices.
 
 ## License
 

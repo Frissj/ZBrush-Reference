@@ -1,6 +1,13 @@
 #include "../ReferenceScaler.cpp"
 static int failures=0;
 static void Check(bool ok,const char* text) { printf("%s %s\n",ok?"PASS":"FAIL",text); failures+=!ok; }
+static void WriteFeatureField(FILE* f,const auto_fit_features::Field& field) {
+	const int dimensions[]={field.w,field.h,field.erosion,field.sampleStride};
+	const double values[]={field.epsilon,field.depthPixelStep};
+	fwrite(dimensions,sizeof dimensions,1,f);fwrite(values,sizeof values,1,f);
+	auto write=[&](const auto& v) {const unsigned n=unsigned(v.size());fwrite(&n,sizeof n,1,f);if(n)fwrite(v.data(),sizeof(v[0]),n,f);};
+	write(field.image);write(field.dx);write(field.dy);write(field.mask);
+}
 int main(int argc,char** argv) {
 	if(argc<2) return 2;
 	gTesting=true; gDataFolder=Widen(argv[1]); if(gDataFolder.back()!=L'\\') gDataFolder+=L'\\';
@@ -155,6 +162,20 @@ int main(int argc,char** argv) {
 					gDepth.ok=false;
 					const auto cameraBefore=gOverlay;
 					const auto axesBefore=gTestCam;
+					// Preserve exact production inputs for the small geometry-only
+					// replay tool, without rereading or controlling ZBrush.
+					if(AutoFitDepthReady(gOverlay)) {
+						auto_fit_features::Field modelField,photoField;double step=0,q=0;
+						Gdiplus::Bitmap source(ResolveImage(gOverlayPath).c_str());
+						if(AutoFitFeatureModel(gOverlay,modelField,step) && AutoFitFeaturePhoto(source,photoField,q))
+							if(FILE* fields=_wfopen((gDataFolder+L"geometry-input.bin").c_str(),L"wb")) {
+								WriteFeatureField(fields,modelField);WriteFeatureField(fields,photoField);
+								const double origin=(floor(step*gDepth.scale*.5)+.5)/gDepth.scale-step*.5;
+								const double base=std::min(gOverlay.docW/gImgW,gOverlay.docH/gImgH);
+								const double mapping[]={q,step,origin,base,gOverlay.ratio,gOverlay.px,gOverlay.py,gOverlay.ax,gOverlay.ay,gOverlay.docW,gOverlay.docH,gOverlay.imgRot};
+								fwrite(mapping,sizeof mapping,1,fields);fclose(fields);
+							}
+					}
 					const int result=AutoFitOnOverlay();
 					Check(gOverlay.px==cameraBefore.px && gOverlay.py==cameraBefore.py && gOverlay.ratio==cameraBefore.ratio &&
 						memcmp(&gTestCam,&axesBefore,sizeof axesBefore)==0,

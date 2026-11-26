@@ -38,6 +38,8 @@
 #include <d3dcompiler.h>
 #include "AutoFit.h"
 #include "AutoFitFeatures.h"
+#include "AutoFitGeometry.h"
+#include "AutoFitProfile.h"
 #pragma comment(lib, "dcomp.lib")
 #pragma comment(lib, "d3dcompiler.lib")
 #include <winrt/Windows.Foundation.h>
@@ -264,7 +266,7 @@ ZFUNC RSAnchorGet(char* text, double, char*, int, char*, int, char**)
 
 // The DLL's build number, so the script can tell when ZBrush still has an
 // older DLL loaded (the overlay keeps it loaded until ZBrush closes).
-static const int kDllBuild = 249;
+static const int kDllBuild = 251;
 
 ZFUNC RSVersion(char*, double, char*, int, char*, int, char**)
 {
@@ -11706,7 +11708,7 @@ static bool AutoFitFeaturePhoto(Gdiplus::Bitmap& source,auto_fit_features::Field
 	{
 		Gdiplus::Graphics draw(&thumbnail); draw.Clear(Gdiplus::Color(255,255,255));
 		draw.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
-		if(draw.DrawImage(&source,Gdiplus::RectF(0,0,Gdiplus::REAL(source.GetWidth()*q),Gdiplus::REAL(source.GetHeight()*q)))!=Gdiplus::Ok) return false;
+		if(draw.DrawImage(&source,Gdiplus::RectF(0,0,Gdiplus::REAL(out.w),Gdiplus::REAL(out.h)))!=Gdiplus::Ok) return false;
 	}
 	Gdiplus::BitmapData bits;
 	Gdiplus::Rect rect(0,0,out.w,out.h);
@@ -11719,6 +11721,77 @@ static bool AutoFitFeaturePhoto(Gdiplus::Bitmap& source,auto_fit_features::Field
 	thumbnail.UnlockBits(&bits);
 	auto_fit_features::Gradients(out,2*q);
 	return true;
+}
+
+// Outline-profile registration (AutoFitProfile.h) on the validated depth
+// and the full photo. Placement (width, X, Y, turn) and the profile pose
+// (canvas = s R photo + t, photo in profile-grid pixels) convert exactly.
+struct AutoFitProfileRun {
+	auto_fit_profile::Side sides[2]; bool ready[2] = {}, photoOutline = false;
+	double q = 1, base = 1, r = 1; int iw = 0, ih = 0;
+};
+static auto_fit_profile::Pose AutoFitProfilePose(const OverlayState& st, const AutoFitProfileRun& run, double sx, double x, double y, double radians)
+{
+	const double k = run.base*sx, c = cos(radians), s = sin(radians), hx = run.r*k*run.iw*.5, hy = run.r*k*run.ih*.5;
+	auto_fit_profile::Pose p; p.s = run.r*k/run.q; p.angle = radians;
+	p.tx = st.px+run.r*(st.docW*.5+x-st.ax-st.offX)-(c*hx-s*hy);
+	p.ty = st.py+run.r*(st.docH*.5+y-st.ay-st.offY)-(s*hx+c*hy);
+	return p;
+}
+static void AutoFitProfilePlacement(const OverlayState& st, const AutoFitProfileRun& run, const auto_fit_profile::Pose& p,
+	double& sx, double& x, double& y, double& radians)
+{
+	const double k = p.s*run.q/run.r, c = cos(p.angle), s = sin(p.angle), hx = run.r*k*run.iw*.5, hy = run.r*k*run.ih*.5;
+	sx = k/run.base; radians = p.angle;
+	x = (p.tx+c*hx-s*hy-st.px)/run.r-st.docW*.5+st.ax+st.offX;
+	y = (p.ty+s*hx+c*hy-st.py)/run.r-st.docH*.5+st.ay+st.offY;
+}
+static bool AutoFitProfilePrepare(const OverlayState& st, Gdiplus::Bitmap& source, int iw, int ih, AutoFitProfileRun& run)
+{
+	if (!gDepth.ok || st.docW < 32 || st.docH < 32 || st.docW > 16384 || st.docH > 16384) return false;
+	// One model sample per canvas pixel up to 2048-pixel documents; larger
+	// documents are sampled every `cell` pixels so the nearest-point grid
+	// stays near 2048 x 2048 (about 130 MB at 1 for a 4K canvas).
+	const double cell = std::max(1.0,ceil(std::max(st.docW,st.docH)/2048.0));
+	const int mw = int(ceil(st.docW/cell)), mh = int(ceil(st.docH/cell));
+	std::vector<unsigned char> model(size_t(mw)*mh, 0);
+	const size_t bytes = size_t(gDepth.w-1)*gDepth.stride+kDepthTypeSize[gDepth.type];
+	std::vector<unsigned char> row(bytes);
+	for (int y = 0; y < mh; ++y) {
+		const int by = int((y+.5)*cell*gDepth.scale);
+		if (by < 0 || by >= gDepth.h || !ReadOwn(gDepth.base+by*gDepth.pitch,row.data(),bytes)) continue;
+		for (int x = 0; x < mw; ++x) {
+			const int bx = int((x+.5)*cell*gDepth.scale);
+			if (bx < 0 || bx >= gDepth.w) continue;
+			const double value = DepthValue(row.data()+bx*gDepth.stride,gDepth.type);
+			model[size_t(y)*mw+x] = std::isfinite(value) && fabs(value) < 1e6 && !DepthSame(value,gDepth.bg);
+		}
+	}
+	// Large photos are profiled at up to 1600 pixels; the pose carries q.
+	run.q = std::min(1.0,1600.0/std::max(iw,ih)); run.iw = iw; run.ih = ih;
+	run.base = std::min(st.docW/iw,st.docH/ih); run.r = st.ratio*st.fix;
+	const int pw = run.q < 1 ? int(ceil(iw*run.q)) : iw, ph = run.q < 1 ? int(ceil(ih*run.q)) : ih;
+	std::unique_ptr<Gdiplus::Bitmap> thumbnail;
+	if (run.q < 1) {
+		thumbnail = std::make_unique<Gdiplus::Bitmap>(pw,ph,PixelFormat24bppRGB);
+		Gdiplus::Graphics draw(thumbnail.get());
+		draw.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
+		if (draw.DrawImage(&source,Gdiplus::RectF(0,0,Gdiplus::REAL(pw),Gdiplus::REAL(ph))) != Gdiplus::Ok) return false;
+	}
+	Gdiplus::Bitmap& pixels = thumbnail ? *thumbnail : source;
+	Gdiplus::BitmapData bits; Gdiplus::Rect rect(0,0,pw,ph);
+	if (pixels.LockBits(&rect,Gdiplus::ImageLockModeRead,PixelFormat24bppRGB,&bits) != Gdiplus::Ok) return false;
+	const auto photo = auto_fit_profile::PhotoMask(static_cast<const unsigned char*>(bits.Scan0),bits.Stride,pw,ph);
+	pixels.UnlockBits(&bits);
+	if (photo.mask.empty()) return false;
+	// Figure/ground exists when some, but not all, of the photo differs from
+	// its border colour. Random noise leaves the mask empty.
+	const double foreground = double(std::count(photo.mask.begin(),photo.mask.end(),1))/photo.mask.size();
+	run.photoOutline = foreground > .01 && foreground < .99;
+	bool any = false;
+	for (int i = 0; i < 2; ++i)
+		any |= run.ready[i] = auto_fit_profile::Prepare(run.sides[i],i ? -1 : 1,model,mw,mh,cell,photo,pw,ph);
+	return any;
 }
 
 static int AutoFitOnOverlay()
@@ -11816,7 +11889,7 @@ static int AutoFitOnOverlay()
 	const double cx=st.ax+st.offX+(ux-st.ax-st.offX)/st.fix-co*dx+si*dy;
 	const double cy=st.ay+st.offY+(uy-st.ay-st.offY)/st.fix-si*dx-co*dy;
 	double finalScale=scale,finalX=cx-st.docW*.5,finalY=cy-st.docH*.5,finalAngle=fit.angle;
-	bool featureFit=false;
+	bool featureFit=false,featureEvidence=false;
 	auto_fit_features::Field modelFeatures,photoFeatures;
 	double docStep=0,featureQ=0;
 	if(AutoFitFeatureModel(st,modelFeatures,docStep) && AutoFitFeaturePhoto(source,photoFeatures,featureQ)) {
@@ -11830,7 +11903,18 @@ static int AutoFitOnOverlay()
 		seed.x=(st.px+st.ratio*st.fix*(cx-st.ax-st.offX)-featureOrigin)/docStep-.5;
 		seed.y=(st.py+st.ratio*st.fix*(cy-st.ay-st.offY)-featureOrigin)/docStep-.5;
 		auto_fit_features::RefinementTrace refinement;
-		const auto registered=auto_fit_features::Search(photoFeatures,modelFeatures,seed,&refinement);
+		auto registered=auto_fit_features::Search(photoFeatures,modelFeatures,seed,&refinement);
+		const auto originalEvidence=auto_fit_features::Assess(photoFeatures,modelFeatures,registered);
+		auto_fit_geometry::Result geometry;
+		if(originalEvidence.validationGain<.10 || originalEvidence.supportedRegions<3 || !originalEvidence.reliable) {
+			geometry=auto_fit_geometry::Search(photoFeatures,modelFeatures,seed);
+			if(geometry.reliable) {registered=geometry.fit;refinement.after=registered;}
+			if(FILE* f=_wfopen((DataFolder()+L"nav_log.txt").c_str(),L"ab")) {
+				fprintf(f,"%lu auto fit exterior geometry: parts %d score %.6f reliable %d scale %.6f centre %.3f %.3f turn %.3f\n",
+					GetTickCount(),geometry.parts,geometry.score,geometry.reliable?1:0,geometry.fit.scale,geometry.fit.x,geometry.fit.y,geometry.fit.angle*180/kPi);
+				fclose(f);
+			}
+		}
 		if(FILE* f=_wfopen((DataFolder()+L"nav_log.txt").c_str(),L"ab")) {
 			fprintf(f,"%lu auto fit edge-profile refinement: turn %.3f -> %.3f scale %.6f -> %.6f centre %.3f %.3f -> %.3f %.3f\n",
 				GetTickCount(),refinement.before.angle*180/kPi,refinement.after.angle*180/kPi,refinement.before.scale,refinement.after.scale,
@@ -11839,7 +11923,8 @@ static int AutoFitOnOverlay()
 		}
 		const double confidence=auto_fit_features::Score(photoFeatures,auto_fit_features::Samples(modelFeatures),registered,1,false);
 		const auto evidence=auto_fit_features::Assess(photoFeatures,modelFeatures,registered);
-		featureFit=std::isfinite(registered.error) && evidence.reliable;
+		featureFit=std::isfinite(registered.error) && (geometry.reliable || evidence.reliable);
+		featureEvidence=featureFit && evidence.reliable;
 		if(FILE* f=_wfopen((DataFolder()+L"nav_log.txt").c_str(),L"ab")) {
 			fprintf(f,"%lu auto fit whole-model gradients (pyramid search): score %.6f confidence %.6f (seed %.6f), %s, scale %.6f angle %.3f centre %.3f %.3f\n",
 				GetTickCount(),1-registered.error,confidence,auto_fit_features::Score(photoFeatures,auto_fit_features::Samples(modelFeatures),seed),
@@ -11858,6 +11943,49 @@ static int AutoFitOnOverlay()
 			finalAngle=registered.angle;
 			finalX=st.ax+st.offX+((registered.x+.5)*docStep+featureOrigin-st.px)/(st.ratio*st.fix)-st.docW*.5;
 			finalY=st.ay+st.offY+((registered.y+.5)*docStep+featureOrigin-st.py)/(st.ratio*st.fix)-st.docH*.5;
+		}
+	}
+	// The outline profile is an independent proposal. It replaces the result
+	// above only when more of the model's profile band lies on the photo
+	// outline (both judged by the same coverage). Front views keep the
+	// silhouette/feature result; side views, where the profile is the most
+	// distinctive outline, take the profile (MEASURED in AutoFitProfile.h).
+	{
+		AutoFitProfileRun run;
+		const DWORD profileStarted = GetTickCount();
+		if (AutoFitProfilePrepare(st,source,iw,ih,run)) {
+			auto_fit_profile::Result best;
+			double current = 0;
+			const bool currentValid = featureFit || (photoShape && unseen<=boundary*.08 && std::isfinite(fit.error) && fit.error<=.035);
+			for (int i = 0; i < 2; ++i) if (run.ready[i]) {
+				const double nominal = run.r*run.base/run.q;
+				const auto side = auto_fit_profile::FitSide(run.sides[i],nominal);
+				if (side.ok && side.coverage > best.coverage) best = side;
+				if (currentValid)
+					current = std::max(current,auto_fit_profile::Coverage(run.sides[i],AutoFitProfilePose(st,run,finalScale,finalX,finalY,finalAngle)));
+			}
+			const bool useProfile = best.ok && best.coverage >= .25 && best.coverage > current+.05;
+			double px=0,py=0,ps=0,pa=0,gx=0,gy=0,gs=0,ga=0;
+			if (best.ok) { AutoFitProfilePlacement(st,run,best.pose,ps,px,py,pa); AutoFitProfilePlacement(st,run,best.global,gs,gx,gy,ga); }
+			if (FILE* f=_wfopen((DataFolder()+L"nav_log.txt").c_str(),L"ab")) {
+				fprintf(f,"%lu auto fit outline profile: side %d coverage %.3f (current %.3f%s), scale %.6f x %.3f y %.3f turn %.3f, %s, %lu ms; band stage coverage %.3f scale %.6f x %.3f y %.3f turn %.3f\n",
+					GetTickCount(),best.side,best.coverage,current,currentValid?"":" invalid",ps,px,py,pa*180/kPi,
+					useProfile?"used":"not used",GetTickCount()-profileStarted,best.globalCoverage,gs,gx,gy,ga*180/kPi);
+				fclose(f);
+			}
+			if (useProfile) { finalScale=ps; finalX=px; finalY=py; finalAngle=pa; featureFit=true; }
+		}
+		// Outline-based matches need an outline. On random noise the
+		// exterior geometry (Dafoe Right: reliable 1, score .697) and the
+		// silhouette fallback (DeathClaw side: error .027 < .035) both
+		// "matched"; neither had independent feature evidence. Without
+		// figure/ground in the photo, only a fit with that evidence stands.
+		if (!run.photoOutline && !featureEvidence) {
+			if (FILE* f=_wfopen((DataFolder()+L"nav_log.txt").c_str(),L"ab")) {
+				fprintf(f,"%lu auto fit rejected: the photo has no figure/ground outline and no independent feature evidence\n",GetTickCount());
+				fclose(f);
+			}
+			return -7;
 		}
 	}
 	if(!featureFit && (!photoShape || unseen>boundary*.08 || !std::isfinite(fit.error) || fit.error>.035)) return -7;
