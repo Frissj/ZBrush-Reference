@@ -481,7 +481,8 @@ inline std::vector<auto_fit::Fit> PyramidSeeds(const Field& photo,const Field& m
         const auto b=bounds(samples);span=std::hypot(b[2]-b[0],b[3]-b[1]);
     }
 }
-struct RefinementTrace {auto_fit::Fit before,after;};
+struct Basin {auto_fit::Fit fit; double score=0; Evidence evidence;};
+struct RefinementTrace {auto_fit::Fit before,after; std::vector<Basin> basins;};
 inline auto_fit::Fit RecoverOutlineMatch(const Field& photo,const Field& model,const auto_fit::Fit& initial,const auto_fit::Fit& rejected) {
     const auto samples=Samples(model),outline=OutlineSamples(model);
     if(samples.size()<60 || outline.size()<60) return rejected;
@@ -554,6 +555,16 @@ inline auto_fit::Fit Search(const Field& photo,const Field& model,const auto_fit
                 std::abs(std::remainder(f.angle-s.angle,2*3.141592653589793))<.35) distinct=false;
         if(distinct) seeds.push_back(f);
         if(seeds.size()==12) break;
+    }
+    if(trace) {
+        // Each coarse basin refined on its own, with its evidence: the
+        // caller accepts evidence only when it is distinct from these.
+        trace->basins.resize(seeds.size());
+        concurrency::parallel_for(size_t(0),seeds.size(),[&](size_t i) {
+            auto objective=[&](const auto_fit::Fit& f){return Score(photo,samples,f);};
+            auto f=MinimizeLocal(seeds[i],objective,.12,span*.035,.13);
+            trace->basins[i]={f,Score(photo,samples,f),Assess(photo,model,f)};
+        });
     }
     auto_fit::Fit best=failure;
     for(int pass=0;pass<6;++pass) {
@@ -640,8 +651,19 @@ inline auto_fit::Fit Search(const Field& photo,const Field& model,const auto_fit
     best.error=1-Score(photo,samples,best);
     if(best.error>geometric.error+.03) best=geometric;
     if(!Assess(photo,model,best).reliable) best=RecoverOutlineMatch(photo,model,initial,best);
-    const auto refined=RefineProfiles(photo,model,best);
-    if(trace) *trace={best,refined};
+    auto refined=RefineProfiles(photo,model,best);
+    // The starting placement is a hypothesis too, decided like the others
+    // by the held-out features rather than the fitted edges: on a half-
+    // modelled blockout (DeathClaw Front, build 252 case, starting at the
+    // owner's placement) the global search found a 25-degree, 62%-too-large
+    // basin with the higher fitted score (.457 vs .363) while held-out
+    // validation fell from .192 to .122.
+    const auto start=Assess(photo,model,initial);
+    if(start.reliable && start.validationGain>Assess(photo,model,refined).validationGain+.03) {
+        best=initial;best.error=1-Score(photo,samples,best);
+        refined=RefineProfiles(photo,model,best);
+    }
+    if(trace) {trace->before=best;trace->after=refined;}
     return refined;
 }
 } // namespace auto_fit_features

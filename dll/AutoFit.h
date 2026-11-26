@@ -205,4 +205,106 @@ inline Fit Search(const Shape& photo,const Shape& model,const Fit* initial=nullp
     }
     return best;
 }
+// A model that is only part of the subject (a half-modelled blockout before
+// symmetry) cannot be matched outline-to-outline: the photo has figure the
+// model lacks, and Score's area term shrinks the photo onto the part. Here
+// the model's outline must lie on the photo's outline (20% trimmed, capped
+// at 3% of the model's size) and its cells inside the photo's figure; photo
+// figure beyond the model costs nothing. MEASURED, DeathClaw Front (half
+// blockout, real outline, Front.jpg), Python prototype over width .5-2x,
+// turn +-30 degrees, +-300 document pixels: minimum at width 1.020, x 1,
+// y 8, turn 1.0 against the owner's 1, 0, 0, 0 (score .363; .409 there).
+struct PartialModel { std::vector<Point> edge, cells; double span=0, cx=0, cy=0; };
+inline PartialModel PartialPrepare(const Shape& model) {
+    PartialModel p;
+    // Thin structures (image-plane frame lines one cell wide) are not model.
+    std::vector<unsigned char> open(model.mask.size(),0),core(model.mask.size(),0);
+    auto at=[&](const std::vector<unsigned char>& m,int x,int y){return x>=0 && y>=0 && x<model.w && y<model.h && m[size_t(y)*model.w+x];};
+    for(int y=0;y<model.h;++y) for(int x=0;x<model.w;++x) {
+        bool all=true; for(int dy=-1;dy<=1 && all;++dy) for(int dx=-1;dx<=1;++dx) all=all && at(model.mask,x+dx,y+dy);
+        core[size_t(y)*model.w+x]=all;
+    }
+    for(int y=0;y<model.h;++y) for(int x=0;x<model.w;++x) {
+        bool any=false; for(int dy=-1;dy<=1 && !any;++dy) for(int dx=-1;dx<=1;++dx) any=any || at(core,x+dx,y+dy);
+        open[size_t(y)*model.w+x]=any && model.mask[size_t(y)*model.w+x];
+    }
+    int x0=model.w,y0=model.h,x1=-1,y1=-1;
+    for(int y=0;y<model.h;++y) for(int x=0;x<model.w;++x) if(open[size_t(y)*model.w+x]) {
+        x0=std::min(x0,x);x1=std::max(x1,x);y0=std::min(y0,y);y1=std::max(y1,y);
+        if(!at(open,x-1,y) || !at(open,x+1,y) || !at(open,x,y-1) || !at(open,x,y+1)) p.edge.push_back({double(x),double(y)});
+        else if((x+y)%3==0) p.cells.push_back({double(x),double(y)});
+    }
+    if(x1<x0) return p;
+    p.span=std::hypot(double(x1-x0+1),double(y1-y0+1)); p.cx=(x0+x1)*.5; p.cy=(y0+y1)*.5;
+    auto thin=[](std::vector<Point>& v,size_t n){ if(v.size()>n){std::vector<Point> s; for(size_t i=0;i<n;++i) s.push_back(v[i*v.size()/n]); v.swap(s);} };
+    thin(p.edge,600); thin(p.cells,600);
+    return p;
+}
+inline double PartialScore(const Shape& photo,const PartialModel& m,const Fit& f) {
+    if(f.scale<=0 || m.edge.empty() || m.cells.empty()) return 1e9;
+    const double c=cos(f.angle), s=sin(f.angle), cap=.03*m.span;
+    auto toPhoto=[&](Point p,double& x,double& y){
+        const double dx=p.x-f.x, dy=p.y-f.y;
+        x=photo.cx+(c*dx+s*dy)/f.scale; y=photo.cy+(-s*dx+c*dy)/f.scale;
+    };
+    std::vector<double> d; d.reserve(m.edge.size());
+    for(Point p:m.edge) { double x,y; toPhoto(p,x,y); d.push_back(std::min(Distance(photo,x,y)*f.scale,cap)/cap); }
+    const size_t n=std::max(size_t(1),size_t(std::ceil(d.size()*0.8)));
+    std::nth_element(d.begin(),d.begin()+n-1,d.end());
+    double sum=0; for(size_t i=0;i<n;++i) sum+=d[i];
+    double outside=0;
+    for(Point p:m.cells) {
+        double x,y; toPhoto(p,x,y);
+        const int xi=int(std::floor(x+.5)), yi=int(std::floor(y+.5));
+        outside+=!(xi>=0 && yi>=0 && xi<photo.w && yi<photo.h && photo.mask[size_t(yi)*photo.w+xi]);
+    }
+    return sum/n+outside/m.cells.size();
+}
+struct PartialResult { Fit fit; double score=1e9, rival=1e9; };
+inline PartialResult PartialSearch(const Shape& photo,const PartialModel& m,const Fit* initial=nullptr) {
+    PartialResult out;
+    if(m.edge.size()<30 || m.cells.size()<30 || photo.span<=0) return out;
+    // The model may be any part of the subject: scale from the heights'
+    // ratio over .5-2x, any position over the model's area, turn +-30.
+    std::vector<Fit> coarse;
+    const double s0=m.span/photo.span;
+    for(int z=-14;z<=14;++z) for(int a=-6;a<=6;++a)
+        for(int y=-10;y<=10;++y) for(int x=-10;x<=10;++x) {
+            Fit f; f.scale=s0*std::exp(z*.0495); f.angle=a*.0872664626;
+            f.x=m.cx+x*m.span*.035; f.y=m.cy+y*m.span*.035; coarse.push_back(f);
+        }
+    if(initial) coarse.push_back(*initial);
+    concurrency::parallel_for(size_t(0),coarse.size(),[&](size_t i){coarse[i].error=PartialScore(photo,m,coarse[i]);});
+    // Refine the eight best distinct coarse basins: from rough starts one
+    // basin stopped at .3458 where another reached .3408 (DeathClaw Front).
+    std::vector<Fit> sorted=coarse, seeds;
+    std::sort(sorted.begin(),sorted.end(),[](const Fit& a,const Fit& b){return a.error<b.error;});
+    for(const Fit& f:sorted) {
+        bool distinct=true;
+        for(const Fit& s:seeds) distinct=distinct && (std::abs(f.angle-s.angle)>.09 || std::abs(std::log(f.scale/s.scale))>.06 ||
+            std::hypot(f.x-s.x,f.y-s.y)>.05*m.span);
+        if(distinct) seeds.push_back(f);
+        if(seeds.size()==8) break;
+    }
+    std::vector<Fit> refined(seeds.size());
+    concurrency::parallel_for(size_t(0),seeds.size(),[&](size_t k) {
+        Fit best=seeds[k];
+        for(int pass=0;pass<7;++pass) {
+            const double step=std::pow(.45,pass);
+            for(int z=-2;z<=2;++z) for(int a=-2;a<=2;++a) for(int y=-2;y<=2;++y) for(int x=-2;x<=2;++x) {
+                Fit f=best; f.scale*=std::exp(z*.025*step); f.angle+=a*.0436332313*step;
+                f.x+=x*m.span*.0175*step; f.y+=y*m.span*.0175*step; f.error=PartialScore(photo,m,f);
+                if(f.error<best.error) best=f;
+            }
+        }
+        refined[k]=best;
+    });
+    auto best=*std::min_element(refined.begin(),refined.end(),[](const Fit& a,const Fit& b){return a.error<b.error;});
+    out.fit=best; out.score=best.error;
+    // The best clearly different placement, for the caller's distinctness.
+    for(const Fit& f:coarse)
+        if(std::abs(f.angle-best.angle)>.1745 || std::abs(std::log(f.scale/best.scale))>.2 ||
+            std::hypot(f.x-best.x,f.y-best.y)>.1*m.span) out.rival=std::min(out.rival,f.error);
+    return out;
+}
 } // namespace auto_fit

@@ -266,7 +266,7 @@ ZFUNC RSAnchorGet(char* text, double, char*, int, char*, int, char**)
 
 // The DLL's build number, so the script can tell when ZBrush still has an
 // older DLL loaded (the overlay keeps it loaded until ZBrush closes).
-static const int kDllBuild = 251;
+static const int kDllBuild = 252;
 
 ZFUNC RSVersion(char*, double, char*, int, char*, int, char**)
 {
@@ -11700,6 +11700,20 @@ static bool AutoFitFeatureModel(const OverlayState& st, auto_fit_features::Field
     return true;
 }
 
+// The whole photo resampled into w x h. The edges are mirrored for the
+// filter: by default GDI+ blends the outer pixels with what is beneath (white
+// here), and on a black-background photo (DeathClaw Front.jpg) that border no
+// longer agreed with a background fit, so the silhouette was never extracted
+// (registration error 1e9), and it put false edges round the feature photo.
+static bool DrawResampled(Gdiplus::Graphics& draw, Gdiplus::Bitmap& source, double w, double h)
+{
+	draw.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
+	Gdiplus::ImageAttributes edges;
+	edges.SetWrapMode(Gdiplus::WrapModeTileFlipXY);
+	return draw.DrawImage(&source,Gdiplus::RectF(0,0,Gdiplus::REAL(w),Gdiplus::REAL(h)),0,0,
+		Gdiplus::REAL(source.GetWidth()),Gdiplus::REAL(source.GetHeight()),Gdiplus::UnitPixel,&edges) == Gdiplus::Ok;
+}
+
 static bool AutoFitFeaturePhoto(Gdiplus::Bitmap& source,auto_fit_features::Field& out,double& q)
 {
 	q=std::min(1.0,768.0/std::max(source.GetWidth(),source.GetHeight()));
@@ -11707,8 +11721,7 @@ static bool AutoFitFeaturePhoto(Gdiplus::Bitmap& source,auto_fit_features::Field
 	Gdiplus::Bitmap thumbnail(out.w,out.h,PixelFormat24bppRGB);
 	{
 		Gdiplus::Graphics draw(&thumbnail); draw.Clear(Gdiplus::Color(255,255,255));
-		draw.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
-		if(draw.DrawImage(&source,Gdiplus::RectF(0,0,Gdiplus::REAL(out.w),Gdiplus::REAL(out.h)))!=Gdiplus::Ok) return false;
+		if(!DrawResampled(draw,source,out.w,out.h)) return false;
 	}
 	Gdiplus::BitmapData bits;
 	Gdiplus::Rect rect(0,0,out.w,out.h);
@@ -11775,8 +11788,7 @@ static bool AutoFitProfilePrepare(const OverlayState& st, Gdiplus::Bitmap& sourc
 	if (run.q < 1) {
 		thumbnail = std::make_unique<Gdiplus::Bitmap>(pw,ph,PixelFormat24bppRGB);
 		Gdiplus::Graphics draw(thumbnail.get());
-		draw.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
-		if (draw.DrawImage(&source,Gdiplus::RectF(0,0,Gdiplus::REAL(pw),Gdiplus::REAL(ph))) != Gdiplus::Ok) return false;
+		if (!DrawResampled(draw,source,pw,ph)) return false;
 	}
 	Gdiplus::Bitmap& pixels = thumbnail ? *thumbnail : source;
 	Gdiplus::BitmapData bits; Gdiplus::Rect rect(0,0,pw,ph);
@@ -11852,8 +11864,7 @@ static int AutoFitOnOverlay()
 	{
 		Gdiplus::Graphics graphics(&thumbnail);
 		graphics.Clear(Gdiplus::Color(255,255,255));
-		graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
-		if (graphics.DrawImage(&source,Gdiplus::RectF(0,0,Gdiplus::REAL(iw*q),Gdiplus::REAL(ih*q))) != Gdiplus::Ok) return -6;
+		if (!DrawResampled(graphics,source,iw*q,ih*q)) return -6;
 	}
 	Gdiplus::BitmapData bits;
 	Gdiplus::Rect rect(0,0,pw,ph);
@@ -11876,8 +11887,9 @@ static int AutoFitOnOverlay()
 	const DWORD started = GetTickCount();
 	const auto_fit::Fit fit = photoShape ? auto_fit::Search(photo,model,&initial) : initial;
 	if (FILE* f=_wfopen((DataFolder()+L"nav_log.txt").c_str(),L"ab")) {
-		fprintf(f,"%lu auto fit registration: error %.6f, scale %.6f, angle %.3f, centre %.3f %.3f\n",
-			GetTickCount(),fit.error,fit.scale,fit.angle*180/kPi,fit.x,fit.y);
+		fprintf(f,"%lu auto fit registration: error %.6f, scale %.6f, angle %.3f, centre %.3f %.3f; photo shape %d (%dx%d, area %.0f, edge %zu), model %dx%d area %.0f edge %zu; error at the starting placement %.6f\n",
+			GetTickCount(),fit.error,fit.scale,fit.angle*180/kPi,fit.x,fit.y,photoShape?1:0,pw,ph,double(photo.area),photo.edge.size(),
+			model.w,model.h,double(model.area),model.edge.size(),photoShape?auto_fit::Score(photo,model,initial):-1.0);
 		fclose(f);
 	}
 	const double scale = fit.scale*grid.cell*q/st.fix/base;
@@ -11889,7 +11901,7 @@ static int AutoFitOnOverlay()
 	const double cx=st.ax+st.offX+(ux-st.ax-st.offX)/st.fix-co*dx+si*dy;
 	const double cy=st.ay+st.offY+(uy-st.ay-st.offY)/st.fix-si*dx-co*dy;
 	double finalScale=scale,finalX=cx-st.docW*.5,finalY=cy-st.docH*.5,finalAngle=fit.angle;
-	bool featureFit=false,featureEvidence=false;
+	bool featureFit=false,featureEvidence=false,featureJudged=false;
 	auto_fit_features::Field modelFeatures,photoFeatures;
 	double docStep=0,featureQ=0;
 	if(AutoFitFeatureModel(st,modelFeatures,docStep) && AutoFitFeaturePhoto(source,photoFeatures,featureQ)) {
@@ -11919,12 +11931,50 @@ static int AutoFitOnOverlay()
 			fprintf(f,"%lu auto fit edge-profile refinement: turn %.3f -> %.3f scale %.6f -> %.6f centre %.3f %.3f -> %.3f %.3f\n",
 				GetTickCount(),refinement.before.angle*180/kPi,refinement.after.angle*180/kPi,refinement.before.scale,refinement.after.scale,
 				refinement.before.x,refinement.before.y,refinement.after.x,refinement.after.y);
+			for(const auto& b:refinement.basins)
+				fprintf(f,"%lu auto fit basin: score %.4f gain %.4f validation %.4f regions %d reliable %d, scale %.4f turn %.2f centre %.1f %.1f\n",
+					GetTickCount(),b.score,b.evidence.gain,b.evidence.validationGain,b.evidence.supportedRegions,b.evidence.reliable?1:0,
+					b.fit.scale,b.fit.angle*180/kPi,b.fit.x,b.fit.y);
 			fclose(f);
 		}
 		const double confidence=auto_fit_features::Score(photoFeatures,auto_fit_features::Samples(modelFeatures),registered,1,false);
 		const auto evidence=auto_fit_features::Assess(photoFeatures,modelFeatures,registered);
-		featureFit=std::isfinite(registered.error) && (geometry.reliable || evidence.reliable);
-		featureEvidence=featureFit && evidence.reliable;
+		{
+			// Diagnostic (not deciding): the same evidence at the placement
+			// Auto Fit started from.
+			auto_fit::Fit current;
+			current.scale=base*sqrt(st.imgSX*st.imgSY)*st.ratio*st.fix/(featureQ*docStep);
+			current.angle=st.imgRot*kPi/180;
+			current.x=(st.px+st.ratio*st.fix*(st.docW*.5+st.imgX-st.ax-st.offX)-featureOrigin)/docStep-.5;
+			current.y=(st.py+st.ratio*st.fix*(st.docH*.5+st.imgY-st.ay-st.offY)-featureOrigin)/docStep-.5;
+			const auto atCurrent=auto_fit_features::Assess(photoFeatures,modelFeatures,current);
+			if(FILE* f=_wfopen((DataFolder()+L"nav_log.txt").c_str(),L"ab")) {
+				fprintf(f,"%lu auto fit evidence at the starting placement: score %.6f gain %.6f validation %.6f coverage %.3f regions %d reliable %d outline gain %.6f peaks %.6f %.6f (scale %.6f centre %.3f %.3f turn %.3f)\n",
+					GetTickCount(),auto_fit_features::Score(photoFeatures,auto_fit_features::Samples(modelFeatures),current,1,false),
+					atCurrent.gain,atCurrent.validationGain,atCurrent.coverage,atCurrent.supportedRegions,atCurrent.reliable?1:0,
+					atCurrent.outlineGain,atCurrent.outlinePeak,atCurrent.featurePeak,current.scale,current.x,current.y,st.imgRot);
+				fclose(f);
+			}
+		}
+		// Evidence counts only when it is distinct: well above what clearly
+		// different placements reach on the same photo (its texture can match
+		// anything a little). MEASURED, build 252 cases: Dafoe Front, gain .47
+		// at the fit vs at most .30 among far basins (1.6x); half-modelled
+		// DeathClaw Front blockout, every basin weak, a 25-degree pose at gain
+		// .20 vs .185 for a 42-degree one (1.09x) and passing "reliable", so
+		// applied badly wrong (the owner had to delete and re-add the view).
+		double rival=0;
+		const double extent=registered.scale*hypot(double(photoFeatures.w),double(photoFeatures.h));
+		for(const auto& b:refinement.basins) {
+			const bool away=fabs(remainder(b.fit.angle-registered.angle,2*kPi))>10*kPi/180 ||
+				fabs(log(b.fit.scale/registered.scale))>.2 || hypot(b.fit.x-registered.x,b.fit.y-registered.y)>.1*extent;
+			if(away) rival=std::max(rival,b.evidence.gain);
+		}
+		const bool distinct=evidence.gain>=1.3*rival;
+		featureJudged=evidence.reliable;
+		for(const auto& b:refinement.basins) featureJudged=featureJudged || b.evidence.reliable;
+		featureFit=std::isfinite(registered.error) && (geometry.reliable || (evidence.reliable && distinct));
+		featureEvidence=featureFit && evidence.reliable && distinct;
 		if(FILE* f=_wfopen((DataFolder()+L"nav_log.txt").c_str(),L"ab")) {
 			fprintf(f,"%lu auto fit whole-model gradients (pyramid search): score %.6f confidence %.6f (seed %.6f), %s, scale %.6f angle %.3f centre %.3f %.3f\n",
 				GetTickCount(),1-registered.error,confidence,auto_fit_features::Score(photoFeatures,auto_fit_features::Samples(modelFeatures),seed),
@@ -11932,8 +11982,8 @@ static int AutoFitOnOverlay()
 			fclose(f);
 		}
 		if(FILE* f=_wfopen((DataFolder()+L"nav_log.txt").c_str(),L"ab")) {
-			fprintf(f,"%lu auto fit independent evidence: gain %.6f validation %.6f coverage %.3f regions %d reliable %d\n",
-				GetTickCount(),evidence.gain,evidence.validationGain,evidence.coverage,evidence.supportedRegions,evidence.reliable?1:0);
+			fprintf(f,"%lu auto fit independent evidence: gain %.6f validation %.6f coverage %.3f regions %d reliable %d, best far rival gain %.6f, distinct %d\n",
+				GetTickCount(),evidence.gain,evidence.validationGain,evidence.coverage,evidence.supportedRegions,evidence.reliable?1:0,rival,distinct?1:0);
 			fprintf(f,"%lu auto fit outline evidence: gain %.6f outline peak %.6f interior peak %.6f\n",
 				GetTickCount(),evidence.outlineGain,evidence.outlinePeak,evidence.featurePeak);
 			fclose(f);
@@ -11945,15 +11995,19 @@ static int AutoFitOnOverlay()
 			finalY=st.ay+st.offY+((registered.y+.5)*docStep+featureOrigin-st.py)/(st.ratio*st.fix)-st.docH*.5;
 		}
 	}
-	// The outline profile is an independent proposal. It replaces the result
-	// above only when more of the model's profile band lies on the photo
-	// outline (both judged by the same coverage). Front views keep the
-	// silhouette/feature result; side views, where the profile is the most
-	// distinctive outline, take the profile (MEASURED in AutoFitProfile.h).
+	// The outline profile is an independent proposal for side views only
+	// (Right, Left), where the left/right outline is the face profile. It
+	// replaces the result above only when more of the model's profile band
+	// lies on the photo outline (both judged by the same coverage). MEASURED
+	// in AutoFitProfile.h. Build 251 also tried it on Front: on a half-
+	// modelled DeathClaw blockout the one modelled arm matched the photo's
+	// outline (coverage .652 vs .125) and replaced a feature fit that had
+	// independent evidence with a badly wrong placement.
 	{
 		AutoFitProfileRun run;
 		const DWORD profileStarted = GetTickCount();
-		if (AutoFitProfilePrepare(st,source,iw,ih,run)) {
+		const bool sideView = slot == 2 || slot == 3;  // kViewCodes order: Front Back Right Left Top Bottom
+		if (AutoFitProfilePrepare(st,source,iw,ih,run) && sideView) {
 			auto_fit_profile::Result best;
 			double current = 0;
 			const bool currentValid = featureFit || (photoShape && unseen<=boundary*.08 && std::isfinite(fit.error) && fit.error<=.035);
@@ -11988,7 +12042,43 @@ static int AutoFitOnOverlay()
 			return -7;
 		}
 	}
-	if(!featureFit && (!photoShape || unseen>boundary*.08 || !std::isfinite(fit.error) || fit.error>.035)) return -7;
+	// Features judged and were ambiguous: the model may be only part of the
+	// subject (AutoFit.h, PartialSearch). Used when its best placement is
+	// distinct from every clearly different one.
+	if(!featureFit && featureJudged && photoShape && unseen<=boundary*.08) {
+		const DWORD partialStarted=GetTickCount();
+		const auto partial=auto_fit::PartialSearch(photo,auto_fit::PartialPrepare(model),&initial);
+		const bool distinct=std::isfinite(partial.score) && partial.score<1 && partial.rival>=1.1*partial.score;
+		const double ps=partial.fit.scale*grid.cell*q/st.fix/base;
+		const double pdx=((photo.cx+0.5)/q-iw*0.5)*base*ps, pdy=((photo.cy+0.5)/q-ih*0.5)*base*ps;
+		const double pc=cos(partial.fit.angle), pn=sin(partial.fit.angle);
+		const double pux=grid.u0+(partial.fit.x+0.5)*grid.cell, puy=grid.v0+(partial.fit.y+0.5)*grid.cell;
+		const double pcx=st.ax+st.offX+(pux-st.ax-st.offX)/st.fix-pc*pdx+pn*pdy;
+		const double pcy=st.ay+st.offY+(puy-st.ay-st.offY)/st.fix-pn*pdx-pc*pdy;
+		if (FILE* f=_wfopen((DataFolder()+L"nav_log.txt").c_str(),L"ab")) {
+			fprintf(f,"%lu auto fit partial model: score %.4f rival %.4f (%.2fx), %s, scale %.6f x %.3f y %.3f turn %.3f, %lu ms\n",
+				GetTickCount(),partial.score,partial.rival,partial.rival/std::max(1e-9,partial.score),distinct?"used":"not distinct",
+				ps,pcx-st.docW*.5,pcy-st.docH*.5,partial.fit.angle*180/kPi,GetTickCount()-partialStarted);
+			fclose(f);
+		}
+		if(distinct && std::isfinite(ps) && ps>.001 && ps<10) {
+			finalScale=ps; finalX=pcx-st.docW*.5; finalY=pcy-st.docH*.5; finalAngle=partial.fit.angle; featureFit=true;
+		}
+	}
+	// The silhouette alone is the fallback only where the features cannot
+	// judge (no reliable evidence at any basin: a flat or untextured photo).
+	// Its area term assumes a complete model: on the half-modelled DeathClaw
+	// Front blockout it shrank the full-body photo to the half's area (61%,
+	// turned 39 degrees) at error .027 < .035, while the owner's placement
+	// scored .074. There the features judged (reliable at several basins)
+	// and found nothing distinct: refuse.
+	if(!featureFit && (featureJudged || !photoShape || unseen>boundary*.08 || !std::isfinite(fit.error) || fit.error>.035)) {
+		if (FILE* f=_wfopen((DataFolder()+L"nav_log.txt").c_str(),L"ab")) {
+			fprintf(f,"%lu auto fit rejected: no distinct feature fit%s\n",GetTickCount(),featureJudged?" (features judged and were ambiguous, so the silhouette alone is not used)":"");
+			fclose(f);
+		}
+		return -7;
+	}
 	if(!std::isfinite(finalScale) || finalScale<.001 || finalScale>10) return -7;
 	EnterCriticalSection(&gOverlayLock);
 	// Do not overwrite a newer manual placement or a changed view.

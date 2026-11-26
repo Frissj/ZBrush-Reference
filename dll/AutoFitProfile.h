@@ -268,6 +268,12 @@ inline bool Prepare(Side& d, int side, const std::vector<unsigned char>& model, 
     return true;
 }
 
+// MEASURED and REJECTED: a cosine taper over the outer 30% of both bands
+// (to soften the hard band edges). Saved Right frames 0/1/2/7, scale pts /
+// x px / y px / turn deg, hard band -> taper: .37/.06/.29/.09 -> 1.78/3.47/
+// 1.02/.11; 1.11/.85/.53/.19 -> .71/1.42/.70/.04; .59/2.12/.12/.44 ->
+// .50/3.60/6.73/2.87; .62/.23/.10/.28 -> 1.83/7.86/5.84/2.83. The brow and
+// chin rows at the band edges pin scale and turn.
 // Reweighted ICP with soft-L1 weights; modelToPhoto pairs every band point
 // with its nearest photo point, otherwise the given photo points are paired
 // with their nearest model points.

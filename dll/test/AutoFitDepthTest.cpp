@@ -101,7 +101,24 @@ int main(int argc,char** argv) {
 	Check(!AutoFitDepthReady(gOverlay),"unreadable depth is rejected safely");
 	if(argc>=5 && atoi(argv[3])>0 && atoi(argv[4])>0) {
 		const bool side=argc>=8 && strcmp(argv[7],"side")==0;
-		const int replaySlot=side?2:0;
+		// A case may carry its own view slot, anchor and benchmark placement
+		// in its metadata ("slot N", "anchor ax ay", "bench width x y turn");
+		// without them, the Dafoe captures' values.
+		int caseSlot=-1; double caseAnchor[2]={536.34082,784.979126}, bench[4]={};
+		bool hasBench=false;
+		{
+			std::string metadata=argv[2]; metadata.replace(metadata.size()-4,4,".txt");
+			if(FILE* meta=_wfopen(Widen(metadata.c_str()).c_str(),L"rb")) {
+				char line[256];
+				while(fgets(line,sizeof line,meta)) {
+					sscanf(line,"slot %d",&caseSlot);
+					sscanf(line,"anchor %lf %lf",&caseAnchor[0],&caseAnchor[1]);
+					if(sscanf(line,"bench %lf %lf %lf %lf",&bench[0],&bench[1],&bench[2],&bench[3])==4) hasBench=true;
+				}
+				fclose(meta);
+			}
+		}
+		const int replaySlot=caseSlot>=0?caseSlot:side?2:0;
 		const int fw=atoi(argv[3]),fh=atoi(argv[4]),dw=fw*2,dh=fh*2;
 		std::vector<float> saved(size_t(fw)*fh),full(size_t(dw)*dh);
 		FILE* raw=_wfopen(Widen(argv[2]).c_str(),L"rb");
@@ -151,7 +168,7 @@ int main(int argc,char** argv) {
 						fclose(meta);
 					}
 					Check(cameraRead,"actual captured camera position read from its metadata");
-					gOverlay.ax=536.34082; gOverlay.ay=784.979126;
+					gOverlay.ax=caseAnchor[0]; gOverlay.ay=caseAnchor[1];
 					gActiveView=replaySlot;
 					gViews[replaySlot]=stored; gViews[replaySlot].used=true; gViews[replaySlot].path=argv[6];
 					gImgW=reference.w; gImgH=reference.h; gOverlayPath=argv[6];
@@ -182,6 +199,35 @@ int main(int argc,char** argv) {
 						"Auto Fit leaves camera position, zoom and orientation unchanged");
 					printf("Actual reference fit result %d, width %.3f%%, x %.3f, y %.3f, turn %.3f\n",result,
 						100*gOverlay.imgSX,gOverlay.imgX,gOverlay.imgY,gOverlay.imgRot);
+					if(hasBench) {
+						// The case's own benchmark. Refusing is acceptable; applying
+						// a placement away from it is not.
+						const double scaleError=fabs(gOverlay.imgSX-bench[0])*100;
+						const double xError=fabs(gOverlay.imgX-bench[1])*gOverlay.ratio;
+						const double yError=fabs(gOverlay.imgY-bench[2])*gOverlay.ratio;
+						const double turnError=fabs(gOverlay.imgRot-bench[3]);
+						printf("Case benchmark error: scale %.4f percentage points, x %.3f document pixels, y %.3f document pixels, turn %.4f degrees\n",
+							scaleError,xError,yError,turnError);
+						Check(result!=1 || (scaleError<2 && xError<4 && yError<4 && turnError<1),
+							"case: Auto Fit lands within 2 percent, 4 projected document pixels and 1 degree of the benchmark, or refuses");
+						// From rough starting placements (a user's first drag): near
+						// the benchmark, or refused, or left where it was.
+						const double starts[][4]={{1.08,15,-10,2},{.92,-15,10,-2},{1.15,-30,25,0},{.85,40,-30,3},{1.3,80,60,-5}};
+						for(const auto& p:starts) {
+							gOverlay.imgSX=gOverlay.imgSY=bench[0]*p[0];
+							gOverlay.imgX=bench[1]+p[1]/gOverlay.ratio; gOverlay.imgY=bench[2]+p[2]/gOverlay.ratio; gOverlay.imgRot=bench[3]+p[3];
+							const auto start=AdjustNow();
+							const int r=AutoFitOnOverlay();
+							const double se=fabs(gOverlay.imgSX-bench[0])*100,xe=fabs(gOverlay.imgX-bench[1])*gOverlay.ratio,
+								ye=fabs(gOverlay.imgY-bench[2])*gOverlay.ratio,te=fabs(gOverlay.imgRot-bench[3]);
+							const bool near=se<2 && xe<4 && ye<4 && te<1, stayed=AdjustNow()==start;
+							printf("Start %+.0f%% %+.0f %+.0f %+.0f: result %d, error %.3f pts %.2f %.2f px %.3f deg%s\n",(p[0]-1)*100,p[1],p[2],p[3],r,se,xe,ye,te,
+								near?" (near)":stayed?" (unchanged)":" (MOVED AWAY)");
+							Check(r!=1 || near || stayed,"case: from a rough start Auto Fit lands near the benchmark, refuses, or leaves the image");
+						}
+						printf("%d failures\n",failures);
+						return failures?1:0;
+					}
 					Check(result==1,"full Auto Fit succeeds on actual cropped ZBrush depth, saved outline and Front photo");
 					if(side) {
 						const double scaleError=fabs(gOverlay.imgSX*100-122.4748);
