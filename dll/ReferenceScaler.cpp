@@ -266,7 +266,7 @@ ZFUNC RSAnchorGet(char* text, double, char*, int, char*, int, char**)
 
 // The DLL's build number, so the script can tell when ZBrush still has an
 // older DLL loaded (the overlay keeps it loaded until ZBrush closes).
-static const int kDllBuild = 252;
+static const int kDllBuild = 253;
 
 ZFUNC RSVersion(char*, double, char*, int, char*, int, char**)
 {
@@ -12258,19 +12258,24 @@ ZFUNC RSViewTick(char* text, double, char*, int, char*, int, char**)
 	return static_cast<float>(result);
 }
 
-// text: "peek" or "go". The view snapped to now, from the rotation read
-// from memory: "peek" returns its slot if it has an image (else -1), "go"
-// shows it as RSViewTick does. -3 if the rotation was not found.
+// "peek" reports the current slot and "go" activates it using the tracked
+// camera. "go rx ry rz" can use TransformGet if camera tracking is unavailable.
 ZFUNC RSViewNow(char* text, double, char*, int, char*, int, char**)
 {
-	if (!gRotLocked)
-		return -3;
+	char mode[16] = {};
+	double rx, ry, rz;
+	const int fields = text ? sscanf(text, "%15s %lf %lf %lf", mode, &rx, &ry, &rz) : 0;
+	const bool activate = strcmp(mode, "go") == 0;
+	const bool hasFallback = activate && fields == 4 &&
+		std::isfinite(rx) && std::isfinite(ry) && std::isfinite(rz);
 	EnsureLock();
 	EnterCriticalSection(&gOverlayLock);
-	LoadViews();
-	const std::vector<int> codes = RotCodes();
-	int result = -1;
-	if (text && strcmp(text, "go") == 0) {
+	const std::vector<int> codes = CurrentRotCodes();
+	int result = -3;
+	if (!gRotLocked) {
+		if (hasFallback)
+			result = ViewTickLocked(rx, ry, rz);
+	} else if (activate) {
 		gViewAway = true;
 		result = ViewTickCodes(codes);
 		for (RotCand& c : gRotCands) {
@@ -12278,6 +12283,8 @@ ZFUNC RSViewNow(char* text, double, char*, int, char*, int, char**)
 			c.changedSinceSettled = false;
 		}
 	} else {
+		LoadViews();
+		result = -1;
 		for (int i = 0; i < kDefaultView; ++i)
 			if (gViews[i].used && AtView(codes, i))
 				result = i;

@@ -26,6 +26,11 @@ static void Reset() {
 	gDragEndAt=GetTickCount()-1000;
 	gTurnKnown=gTurning=true; gAxesHeldSet=true; gViewAway=false;
 }
+
+static float ShowCurrentView(char* command) {
+	return RSViewNow(command,0,nullptr,0,nullptr,0,nullptr);
+}
+
 int main(int argc, char** argv) {
 	if(argc!=2) { puts("Usage: RotationTest scratch-folder"); return 2; }
 	gTesting=true; gDataFolder=Widen(argv[1]);
@@ -110,6 +115,43 @@ int main(int argc, char** argv) {
 	for(int i=0;i<9;++i) Matrix(copies[i].data(),-90);
 	ViewTickCodes(RotCodes());
 	Check(gActiveView==2 && gRotLocked,"63-candidate regression: Right reference activates");
+
+	// Replay the startup log: Classic is blank, the probe found no rotation,
+	// and TransformGet reports the saved Left view.
+	Reset();
+	gRotLocked=false;
+	gViews[0].rx=gViews[0].ry=0.001;
+	gViews[3].used=true;
+	gViews[3].ry=-90;
+	gViews[3].scale=159.042572;
+	gViews[3].path="Left.jpg";
+	BlankView();
+	char left[]="go -0.000 -90.000 0.000";
+	Check(ShowCurrentView(left)==13 && gActiveView==3 && gOverlayPath=="Left.jpg" &&
+		gAnchorScale==gViews[3].scale && !gRotLocked,
+		"Classic startup uses the saved Left reference after an empty camera scan");
+	char freeTurn[]="go 15 -65 0";
+	Check(ShowCurrentView(freeTurn)==-1 && gActiveView==3,
+		"an unsnapped transform keeps the last active reference");
+	char emptySide[]="go 0 180 0";
+	Check(ShowCurrentView(emptySide)==-2 && gOverlayPath.empty(),
+		"a snapped view without an image clears the reference");
+	char invalidAngles[]="go 0 nan 0";
+	Check(ShowCurrentView(invalidAngles)==-3 && gActiveView==-2,
+		"invalid fallback angles leave the current reference alone");
+
+	Reset();
+	Matrix(memory,0);
+	gRotCands={Candidate(memory)};
+	Check(ShowCurrentView(left)==10 && gActiveView==0 && gRotLocked,
+		"a valid tracked Front view takes precedence over fallback angles");
+	Reset();
+	auto unreadable=Candidate(memory);
+	unreadable.addr=0;
+	gRotCands={unreadable};
+	Check(ShowCurrentView(left)==13 && gActiveView==3 && !gRotLocked,
+		"fallback activates when the camera lock drops during lookup");
+
 	printf("%d failures\n",failures);
 	return failures?1:0;
 }

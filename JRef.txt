@@ -23,9 +23,9 @@
 [IConfig, 2022]
 [IShowActions, 0]
 
-[VarDef, zrsBuild, "build 252"]
+[VarDef, zrsBuild, "build 253"]
 [VarDef, zrsDll, "JRef_Data\JRef64.dll"]
-[VarDef, zrsDllBuild, 252]
+[VarDef, zrsDllBuild, 253]
 [VarDef, zrsPx, 0]
 [VarDef, zrsPy, 0]
 [VarDef, zrsPz, 0]
@@ -482,6 +482,12 @@
 // ---------------------------------------------------------------------------
 [ISubPalette, "ZPlugin:JRef"]
 
+// Select the current view even if the camera rotation probe failed.
+[RoutineDef, ZRSShowCurrentView,
+	[TransformGet, zrsPx, zrsPy, zrsPz, zrsSx, zrsSy, zrsSz, zrsRx, zrsRy, zrsRz]
+	[FileExecute, zrsDll, "RSViewNow", [StrMerge, "go ", zrsRx, " ", zrsRy, " ", zrsRz]]
+]
+
 // Overlay: works out the layout for the current camera (rendering it to
 // frame0.png also saves the layout for the DLL), fills the canvas with the
 // calibration pattern, which also hides the model, waits for ZBrush to
@@ -587,12 +593,12 @@
 				// otherwise looked up only when the rotation changes, so after
 				// Overlay none showed until the camera turned (nav_log: Classic
 				// stayed empty on Front with a Front image).
-				[FileExecute, zrsDll, "RSViewNow", "go"]
+				[RoutineCall, ZRSShowCurrentView]
 				[FileExecute, zrsDll, "RSLog", [StrMerge, zrsArgs, " ", zrsMsg]]
 				[If, [FileExecute, zrsDll, "RSOverlayInfo", "39"] > 0,
 					[FileExecute, zrsDll, "RSStatus", "~JRef: overlay on."]
 					,
-					[FileExecute, zrsDll, "RSStatus", "~JRef: camera rotation was not found; references cannot switch. Press Overlay to retry."]
+					[FileExecute, zrsDll, "RSStatus", "~JRef: automatic view switching is unavailable. Press Overlay to retry."]
 				]
 				// No image is shown until a view is snapped to (the DLL looks views
 				// up as the rotation changes).
@@ -667,6 +673,17 @@
 		]
 	]
 ]
+
+[RoutineDef, ZRSPressClassic,
+	[FileExecute, zrsDll, "RSDisplay", "mode 0"]
+	[RoutineCall, ZRSAutoPersp]
+	[If, [FileExecute, zrsDll, "RSIsOn", "overlay"],
+		[If, [FileExecute, zrsDll, "RSOverlayInfo", "39"] <= 0,
+			[If, [IGet, Transform:Edit], [RoutineCall, ZRSShowCurrentView]]
+		]
+	]
+]
+
 // Turns Adjust Image off when it is on, else on.
 [RoutineDef, ZRSPressAdjust,
 	[If, [FileExecute, zrsDll, "RSIsOn", "adjust"],
@@ -702,8 +719,8 @@
 // bar between them is only a divider (it does nothing).
 [ISwitch, "ZPlugin:JRef:Classic Mode", [FileExecute, zrsDll, "RSIsOn", "classic"],
 	"Classic Mode: the reference shows behind the model.",
-	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "mode 0"] [RoutineCall, ZRSAutoPersp] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
-	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "mode 0"] [RoutineCall, ZRSAutoPersp] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]]
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressClassic] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressClassic] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]]
 	, 0, 0.45
 ]
 [IButton, "ZPlugin:JRef:|", "Classic Mode or PureRef Mode.", , 1, 0.1]
