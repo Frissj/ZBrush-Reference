@@ -23,9 +23,9 @@
 [IConfig, 2022]
 [IShowActions, 0]
 
-[VarDef, zrsBuild, "build 253"]
+[VarDef, zrsBuild, "build 254"]
 [VarDef, zrsDll, "JRef_Data\JRef64.dll"]
-[VarDef, zrsDllBuild, 253]
+[VarDef, zrsDllBuild, 254]
 [VarDef, zrsPx, 0]
 [VarDef, zrsPy, 0]
 [VarDef, zrsPz, 0]
@@ -82,6 +82,15 @@
 [VarDef, zrsDebug, 0]
 [VarDef, zrsSrc, ""]
 [VarDef, zrsUpdating, 0]
+[VarDef, zrsGridPrefix, ""]
+[VarDef, zrsGridBackup, ""]
+[VarDef, zrsGridMap(6), ""]
+[VarDef, zrsGridReady(6), 0]
+[VarDef, zrsGridSlot, 0]
+[VarDef, zrsGridCount, 0]
+[VarDef, zrsGridOK, 0]
+[VarDef, zrsGridTexture, ""]
+[VarDef, zrsGridPreviousTexture, 0]
 
 // The installed copy updates itself: JRef_Data\source.txt (written when it
 // was installed) names the folder it came from, and that folder's
@@ -638,6 +647,90 @@
 		[RoutineCall, ZRSRestoreBackground]
 	]
 ]
+
+[RoutineDef, ZRSGridPaths,
+	[VarSet, zrsGridPrefix, [FileNameResolvePath, "JRef_Data\\JRef"]]
+	[If, [FileExecute, zrsDll, "RSDataFolder"] == 1,
+		[VarSet, zrsGridPrefix, "C:/Users/Public/Documents/JRef/JRef"]
+	]
+	[VarSet, zrsGridBackup, [StrMerge, zrsGridPrefix, "PreviousGrid",
+		[FileExecute, zrsDll, "RSGridImage", "session"], "-",
+		[FileExecute, zrsDll, "RSGridImage", "project"], ".zgr"]]
+]
+
+[RoutineDef, ZRSAssignGridImage,
+	[FileNameSetNext, [StrMerge, "!:", zrsGridPrefix, "Grid", zrsGridSlot, ".png"]]
+	[IPress, "Texture:Import"]
+	[IPress, zrsGridMap(zrsGridSlot)]
+	[VarSet, zrsGridTexture, [StrMerge, "PopUp:JRefGrid", zrsGridSlot]]
+	[If, [IExists, zrsGridTexture],
+		[IClick, zrsGridTexture]
+		,
+		[IClose, "PopUp:"]
+		[VarSet, zrsGridOK, 0]
+	]
+]
+
+[RoutineDef, ZRSLoadNativeGrids,
+	[VarSet, zrsGridMap(0), "Draw:Z.Map1"]
+	[VarSet, zrsGridMap(1), "Draw:Z.Map2"]
+	[VarSet, zrsGridMap(2), "Draw:X.Map2"]
+	[VarSet, zrsGridMap(3), "Draw:X.Map1"]
+	[VarSet, zrsGridMap(4), "Draw:Y.Map1"]
+	[VarSet, zrsGridMap(5), "Draw:Y.Map2"]
+	[VarSet, zrsGridOK, [IExists, "Draw:Save"]]
+	[If, [IExists, "Draw:Open"] == 0, [VarSet, zrsGridOK, 0]]
+	[VarSet, zrsGridCount, 0]
+	[RoutineCall, ZRSGridPaths]
+	[Loop, 6,
+		[VarSet, zrsGridReady(zrsGridSlot), [FileExecute, zrsDll, "RSGridImage", [StrMerge, zrsGridSlot, ""]]]
+		[If, zrsGridReady(zrsGridSlot) < 0, [VarSet, zrsGridOK, 0]]
+		[If, zrsGridReady(zrsGridSlot) == 1,
+			[VarAdd, zrsGridCount, 1]
+			[If, [IExists, zrsGridMap(zrsGridSlot)] == 0, [VarSet, zrsGridOK, 0]]
+		]
+	, zrsGridSlot]
+	[If, zrsGridCount == 0,
+		[Note, "Load a JRef reference first."]
+		,
+		[If, zrsGridOK,
+			[If, [FileExists, zrsGridBackup] == 0,
+				[FileNameSetNext, [StrMerge, "!:", zrsGridBackup]]
+				[IPress, "Draw:Save"]
+				,
+				[FileNameSetNext, [StrMerge, "!:", zrsGridBackup]]
+				[IPress, "Draw:Open"]
+			]
+			[If, [FileExists, zrsGridBackup] == 0, [VarSet, zrsGridOK, 0]]
+		]
+		[If, zrsGridOK,
+			[VarSet, zrsGridPreviousTexture, [IGet, "Texture:Item Info"]]
+			[Loop, 6,
+				[If, zrsGridReady(zrsGridSlot) == 1, [RoutineCall, ZRSAssignGridImage]]
+				[If, zrsGridOK == 0, [LoopExit]]
+			, zrsGridSlot]
+			[ISet, "Texture:Item Info", zrsGridPreviousTexture]
+			[If, zrsGridOK,
+				[RoutineCall, ZRSPressOverlayOff]
+				[If, [IExists, "Draw:X.PLine"], [IUnPress, "Draw:X.PLine"]]
+				[If, [IExists, "Draw:Y.PLine"], [IUnPress, "Draw:Y.PLine"]]
+				[If, [IExists, "Draw:Z.PLine"], [IUnPress, "Draw:Z.PLine"]]
+				[If, [IExists, "Draw:Fill Mode"], [ISet, "Draw:Fill Mode", 3]]
+				[If, [IExists, "Draw:Floor"],
+					[If, [IGet, "Draw:Floor"] == 0, [IPress, "Draw:Floor"]]
+				]
+				[RoutineCall, ZRSLightSwitches]
+				,
+				[FileNameSetNext, [StrMerge, "!:", zrsGridBackup]]
+				[IPress, "Draw:Open"]
+				[Note, "JRef could not assign a native grid texture. The previous grid was reloaded."]
+			]
+			,
+			[Note, "JRef could not prepare the native grid images or save the previous grid."]
+		]
+	]
+]
+
 [RoutineDef, ZRSPressPureRef,
 	[VarSet, zrsTick, [FileExecute, zrsDll, "RSValue", "back"]]
 	[If, zrsTick < 256, [FileExecute, zrsDll, "RSDisplay", [StrMerge, "back ", zrsTick]]]
@@ -1043,8 +1136,31 @@
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "b 5"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "b 5"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]], 0, 0.333]
 
-// At the bottom: which build is running. (A JRef project opens with the
-// ZBrush project it is linked to, so there is no Open Project.)
+[ISubPalette, "ZPlugin:JRef:Native Grid"]
+[IButton, "ZPlugin:JRef:Native Grid:Show References",
+	"Put the project's references on ZBrush's native grids and stop the JRef overlay.",
+	[If, [IGet, "Transform:Edit"],
+		[RoutineCall, ZRSLoadNativeGrids]
+		,
+		[Note, "Put the model in Edit mode first."]
+	]
+]
+[IButton, "ZPlugin:JRef:Native Grid:Restore Previous Grid",
+	"Reload the grid saved before using JRef's native references for this project.",
+	[If, [IGet, "Transform:Edit"],
+		[RoutineCall, ZRSGridPaths]
+		[If, [FileExists, zrsGridBackup],
+			[FileNameSetNext, [StrMerge, "!:", zrsGridBackup]]
+			[IPress, "Draw:Open"]
+			,
+			[Note, "JRef has no saved grid for this project in this session."]
+		]
+		,
+		[Note, "Put the model in Edit mode first."]
+	]
+]
+
+// A JRef project opens with the linked ZBrush project.
 [IButton, "ZPlugin:JRef:About",
 	"Show which build is running and whether the helper DLL loads.",
 	[VarSet, zrsTick, [FileExecute, zrsDll, "RSVersion"]]

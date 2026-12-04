@@ -17,3 +17,6 @@ values.txt
 last_project.txt
 project.jref
 frames/
+/JRefGrid[0-5].png
+/JRefGrid[0-5].png.tmp
+/JRefPreviousGrid*.zgr

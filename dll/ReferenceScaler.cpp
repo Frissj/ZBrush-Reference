@@ -266,7 +266,7 @@ ZFUNC RSAnchorGet(char* text, double, char*, int, char*, int, char**)
 
 // The DLL's build number, so the script can tell when ZBrush still has an
 // older DLL loaded (the overlay keeps it loaded until ZBrush closes).
-static const int kDllBuild = 253;
+static const int kDllBuild = 254;
 
 ZFUNC RSVersion(char*, double, char*, int, char*, int, char**)
 {
@@ -13336,6 +13336,46 @@ ZFUNC RSViewUsed(char* text, double, char*, int, char*, int, char**)
 		return 0;
 	LoadViews();
 	return gViews[slot].used ? 1 : 0;
+}
+
+// Give ZBrush's native texture picker a predictable filename for each view,
+// independently of the source format, filename and project directory.
+ZFUNC RSGridImage(char* text, double, char*, int, char*, int, char**)
+{
+	if (text && strcmp(text, "session") == 0)
+		return static_cast<float>(GetCurrentProcessId());
+	if (text && strcmp(text, "project") == 0) {
+		static std::vector<std::wstring> projects;
+		EnsureLock();
+		EnterCriticalSection(&gOverlayLock);
+		const std::wstring key = gCurrentZpr.empty() ? ProjectFolder() : gCurrentZpr;
+		const size_t index = std::find(projects.begin(), projects.end(), key) - projects.begin();
+		if (index == projects.size())
+			projects.push_back(key);
+		LeaveCriticalSection(&gOverlayLock);
+		return static_cast<float>(index);
+	}
+	int slot = -1;
+	if (!text || sscanf(text, "%d", &slot) != 1 || slot < 0 || slot >= kDefaultView)
+		return -1;
+	EnsureLock();
+	EnterCriticalSection(&gOverlayLock);
+	LoadViews();
+	const bool used = gViews[slot].used;
+	const std::wstring imagePath = used ? ResolveImage(gViews[slot].path) : std::wstring{};
+	LeaveCriticalSection(&gOverlayLock);
+	if (!used)
+		return 0;
+	StartGdiplus();
+	Gdiplus::Bitmap image(imagePath.c_str());
+	if (image.GetLastStatus() != Gdiplus::Ok || !image.GetWidth() || !image.GetHeight())
+		return -2;
+	const std::wstring path = DataFolder() + L"JRefGrid" + std::to_wstring(slot) + L".png";
+	const std::wstring temporary = path + L".tmp";
+	if (WritePng(temporary, image) && MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING))
+		return 1;
+	DeleteFileW(temporary.c_str());
+	return -3;
 }
 
 // text: "slot field", field 0-5: scale, x, y, rx, ry, rz of its anchor.

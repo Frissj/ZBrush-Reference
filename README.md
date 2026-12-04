@@ -44,6 +44,18 @@ can't be written without admin rights, JRef keeps its log and settings in
 5. Load the other views the same way. Each one shows whenever you snap to its
    view.
 
+## Native Grid
+
+With a model in Edit mode, **ZPlugin > JRef > Native Grid > Show References**
+copies the current project's images to ZBrush's reference grids and stops
+JRef's capture overlay. ZBrush draws the images with the model as you
+navigate. Use the controls under **Draw > Floor Grid** and the corresponding
+axis panel to adjust placement and opacity. Press **Show References** again
+after adding or removing JRef images.
+
+**Restore Previous Grid** reloads the grid saved before the first transfer
+in the current ZBrush session.
+
 ## Controls
 
 All controls are under **ZPlugin > JRef**.

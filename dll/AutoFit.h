@@ -208,8 +208,8 @@ inline Fit Search(const Shape& photo,const Shape& model,const Fit* initial=nullp
 // A model that is only part of the subject (a half-modelled blockout before
 // symmetry) cannot be matched outline-to-outline: the photo has figure the
 // model lacks, and Score's area term shrinks the photo onto the part. Here
-// the model's outline must lie on the photo's outline (20% trimmed, capped
-// at 3% of the model's size) and its cells inside the photo's figure; photo
+// the model's outline must lie on the photo's outline (20% trimmed, with
+// distances capped) and its cells inside the photo's figure; photo
 // figure beyond the model costs nothing. MEASURED, DeathClaw Front (half
 // blockout, real outline, Front.jpg), Python prototype over width .5-2x,
 // turn +-30 degrees, +-300 document pixels: minimum at width 1.020, x 1,
@@ -242,7 +242,11 @@ inline PartialModel PartialPrepare(const Shape& model) {
 }
 inline double PartialScore(const Shape& photo,const PartialModel& m,const Fit& f) {
     if(f.scale<=0 || m.edge.empty() || m.cells.empty()) return 1e9;
-    const double c=cos(f.angle), s=sin(f.angle), cap=.03*m.span;
+    // Cap the influence of outlines inside a partial model that have no
+    // corresponding photo edge. On the DeathClaw Front replay, reducing
+    // the cap from 3% to 0.75% brought all five rough starts within the
+    // existing 2 percentage point, 4 document pixel and 1 degree tolerances.
+    const double c=cos(f.angle), s=sin(f.angle), cap=.0075*m.span;
     auto toPhoto=[&](Point p,double& x,double& y){
         const double dx=p.x-f.x, dy=p.y-f.y;
         x=photo.cx+(c*dx+s*dy)/f.scale; y=photo.cy+(-s*dx+c*dy)/f.scale;
@@ -273,26 +277,32 @@ inline PartialResult PartialSearch(const Shape& photo,const PartialModel& m,cons
             Fit f; f.scale=s0*std::exp(z*.0495); f.angle=a*.0872664626;
             f.x=m.cx+x*m.span*.035; f.y=m.cy+y*m.span*.035; coarse.push_back(f);
         }
-    if(initial) coarse.push_back(*initial);
     concurrency::parallel_for(size_t(0),coarse.size(),[&](size_t i){coarse[i].error=PartialScore(photo,m,coarse[i]);});
-    // Refine the eight best distinct coarse basins: from rough starts one
-    // basin stopped at .3458 where another reached .3408 (DeathClaw Front).
-    std::vector<Fit> sorted=coarse, seeds;
-    std::sort(sorted.begin(),sorted.end(),[](const Fit& a,const Fit& b){return a.error<b.error;});
-    for(const Fit& f:sorted) {
+    // Reserve the eight slots for the global search so the current
+    // placement cannot displace a coarse basin before refinement.
+    std::stable_sort(coarse.begin(),coarse.end(),[](const Fit& a,const Fit& b){return a.error<b.error;});
+    std::vector<Fit> seeds;
+    for(const Fit& f:coarse) {
         bool distinct=true;
         for(const Fit& s:seeds) distinct=distinct && (std::abs(f.angle-s.angle)>.09 || std::abs(std::log(f.scale/s.scale))>.06 ||
             std::hypot(f.x-s.x,f.y-s.y)>.05*m.span);
         if(distinct) seeds.push_back(f);
         if(seeds.size()==8) break;
     }
+    if(initial && initial->scale>0) {
+        Fit start=*initial;
+        start.error=PartialScore(photo,m,start);
+        seeds.push_back(start);
+    }
     std::vector<Fit> refined(seeds.size());
     concurrency::parallel_for(size_t(0),seeds.size(),[&](size_t k) {
         Fit best=seeds[k];
         for(int pass=0;pass<7;++pass) {
             const double step=std::pow(.45,pass);
+            // Centre every candidate in the sweep on the same placement.
+            const Fit centre=best;
             for(int z=-2;z<=2;++z) for(int a=-2;a<=2;++a) for(int y=-2;y<=2;++y) for(int x=-2;x<=2;++x) {
-                Fit f=best; f.scale*=std::exp(z*.025*step); f.angle+=a*.0436332313*step;
+                Fit f=centre; f.scale*=std::exp(z*.025*step); f.angle+=a*.0436332313*step;
                 f.x+=x*m.span*.0175*step; f.y+=y*m.span*.0175*step; f.error=PartialScore(photo,m,f);
                 if(f.error<best.error) best=f;
             }
@@ -301,10 +311,16 @@ inline PartialResult PartialSearch(const Shape& photo,const PartialModel& m,cons
     });
     auto best=*std::min_element(refined.begin(),refined.end(),[](const Fit& a,const Fit& b){return a.error<b.error;});
     out.fit=best; out.score=best.error;
-    // The best clearly different placement, for the caller's distinctness.
-    for(const Fit& f:coarse)
-        if(std::abs(f.angle-best.angle)>.1745 || std::abs(std::log(f.scale/best.scale))>.2 ||
-            std::hypot(f.x-best.x,f.y-best.y)>.1*m.span) out.rival=std::min(out.rival,f.error);
+    // Compare with both coarse and refined rivals. Refinement can reveal
+    // ambiguity that was hidden by a coarse candidate's larger error.
+    const auto isRival=[&](const Fit& f) {
+        return std::abs(std::remainder(f.angle-best.angle,6.28318530718))>.1745 ||
+            std::abs(std::log(f.scale/best.scale))>.2 || std::hypot(f.x-best.x,f.y-best.y)>.1*m.span;
+    };
+    const auto coarseRival=std::find_if(coarse.begin(),coarse.end(),isRival);
+    if(coarseRival!=coarse.end()) out.rival=coarseRival->error;
+    for(const Fit& f:refined)
+        if(isRival(f)) out.rival=std::min(out.rival,f.error);
     return out;
 }
 } // namespace auto_fit
