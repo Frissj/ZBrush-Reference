@@ -154,16 +154,6 @@
 	[FileExecute, zrsDll, "RSDisplay", [StrMerge, "modelop ", zrsTick]]
 ]
 
-// Sets zrsMsg2 to the name of view zrsTick (slots 0-5).
-[RoutineDef, ZRSViewName,
-	[VarSet, zrsMsg2, "Front"]
-	[If, zrsTick == 1, [VarSet, zrsMsg2, "Back"]]
-	[If, zrsTick == 2, [VarSet, zrsMsg2, "Right"]]
-	[If, zrsTick == 3, [VarSet, zrsMsg2, "Left"]]
-	[If, zrsTick == 4, [VarSet, zrsMsg2, "Top"]]
-	[If, zrsTick == 5, [VarSet, zrsMsg2, "Bottom"]]
-]
-
 // Loads an image for view zrsView (named zrsMsg2). The model must be in
 // Edit mode, the overlay on, and the camera snapped to a view (every angle a
 // multiple of 90) that no other view has taken. The current zoom and
