@@ -24,9 +24,9 @@
 [IConfig, 2022]
 [IShowActions, 0]
 
-[VarDef, zrsBuild, "build 270"]
+[VarDef, zrsBuild, "build 282"]
 [VarDef, zrsDll, "Jef_Data\Jef64.dll"]
-[VarDef, zrsDllBuild, 270]
+[VarDef, zrsDllBuild, 282]
 [VarDef, zrsPx, 0]
 [VarDef, zrsPy, 0]
 [VarDef, zrsPz, 0]
@@ -149,11 +149,11 @@
 
 // Sends the Gamma and Saturation sliders to the DLL (in percent).
 [RoutineDef, ZRSLevels,
-	[VarSet, zrsTick, [IGet, "JEF:Image:Gamma"] * 100 + 0.5]
+	[VarSet, zrsTick, [IGet, "JEF:Image Adjust:Gamma"] * 100 + 0.5]
 	[FileExecute, zrsDll, "RSDisplay", [StrMerge, "gamma ", zrsTick]]
-	[VarSet, zrsTick, [IGet, "JEF:Image:Saturation"] + 0.5]
+	[VarSet, zrsTick, [IGet, "JEF:Image Adjust:Saturation"] + 0.5]
 	[FileExecute, zrsDll, "RSDisplay", [StrMerge, "sat ", zrsTick]]
-	[VarSet, zrsTick, [IGet, "JEF:Image:Model Opacity"] * 100 + 0.5]
+	[VarSet, zrsTick, [IGet, "JEF:Image Adjust:Model Opacity"] * 100 + 0.5]
 	[FileExecute, zrsDll, "RSDisplay", [StrMerge, "modelop ", zrsTick]]
 ]
 
@@ -196,6 +196,28 @@
 		[VarSet, zrsResult, [FileExecute, zrsDll, "RSViewImage", zrsFile]]
 		[FileExecute, zrsDll, "RSLog", [StrMerge, "load: result ", zrsResult, ", rotation ", zrsRot, ", rotation found ", [FileExecute, zrsDll, "RSOverlayInfo", "39"]]]
 		[If, zrsResult < 1, [FileExecute, zrsDll, "RSStatus", [StrMerge, "~Jef: could not read that image (", zrsResult, ")."]]]
+	]
+]
+
+// Add to Current: loads an image for the view the camera is snapped to now
+// (the DLL reads which from ZBrush's camera), replacing any it has.
+[RoutineDef, ZRSAddCurrent,
+	[VarSet, zrsView, [FileExecute, zrsDll, "RSViewNow", "slot"]]
+	[FileExecute, zrsDll, "RSLog", [StrMerge, "add to current pressed: view ", zrsView, ", ", zrsBuild]]
+	[If, zrsView < 0,
+		[If, zrsView == -1,
+			[FileExecute, zrsDll, "RSStatus", "~Jef: snap the camera to a view first (Front, Back, Right, Left, Top or Bottom)."]
+			,
+			[FileExecute, zrsDll, "RSStatus", "~Jef: press Overlay first."]
+		]
+		,
+		[If, zrsView == 0, [VarSet, zrsMsg2, "Front"]]
+		[If, zrsView == 1, [VarSet, zrsMsg2, "Back"]]
+		[If, zrsView == 2, [VarSet, zrsMsg2, "Right"]]
+		[If, zrsView == 3, [VarSet, zrsMsg2, "Left"]]
+		[If, zrsView == 4, [VarSet, zrsMsg2, "Top"]]
+		[If, zrsView == 5, [VarSet, zrsMsg2, "Bottom"]]
+		[RoutineCall, ZRSViewLoad]
 	]
 ]
 
@@ -251,13 +273,13 @@
 // with zrsBusy set (setting a slider runs its command).
 [RoutineDef, ZRSImageSliders,
 	[VarSet, zrsTick, [FileExecute, zrsDll, "RSImage", "width"]]
-	[If, zrsTick > 0, [ISet, "JEF:Image:Placement:Width", zrsTick]]
+	[If, zrsTick > 0, [ISet, "JEF:Image Adjust:Placement Debug:Width", zrsTick]]
 	[VarSet, zrsTick, [FileExecute, zrsDll, "RSImage", "height"]]
-	[If, zrsTick > 0, [ISet, "JEF:Image:Placement:Height", zrsTick]]
+	[If, zrsTick > 0, [ISet, "JEF:Image Adjust:Placement Debug:Height", zrsTick]]
 	[If, [FileExecute, zrsDll, "RSImage", "width"] > 0,
-		[ISet, "JEF:Image:Placement:Turn", [FileExecute, zrsDll, "RSImage", "turn"]]
-		[ISet, "JEF:Image:Placement:X", [FileExecute, zrsDll, "RSImage", "x"]]
-		[ISet, "JEF:Image:Placement:Y", [FileExecute, zrsDll, "RSImage", "y"]]
+		[ISet, "JEF:Image Adjust:Placement Debug:Turn", [FileExecute, zrsDll, "RSImage", "turn"]]
+		[ISet, "JEF:Image Adjust:Placement Debug:X", [FileExecute, zrsDll, "RSImage", "x"]]
+		[ISet, "JEF:Image Adjust:Placement Debug:Y", [FileExecute, zrsDll, "RSImage", "y"]]
 	]
 ]
 
@@ -275,8 +297,8 @@
 		[IShow, "JEF:PureRef Mode"]
 		[IShow, "JEF:Reset"]
 		[IShow, "JEF:Auto Persp"]
-		[IShow, "JEF:Views"]
-		[IShow, "JEF:Image"]
+		[IShow, "JEF:Load Images"]
+		[IShow, "JEF:Image Adjust"]
 		,
 		[IHide, "JEF:Overlay Off"]
 		[IHide, "JEF:Classic Mode"]
@@ -284,8 +306,8 @@
 		[IHide, "JEF:PureRef Mode"]
 		[IHide, "JEF:Reset"]
 		[IHide, "JEF:Auto Persp"]
-		[IHide, "JEF:Views"]
-		[IHide, "JEF:Image"]
+		[IHide, "JEF:Load Images"]
+		[IHide, "JEF:Image Adjust"]
 	]
 	[If, zrsB,
 		[IShow, "JEF:Swap Side"]
@@ -298,21 +320,22 @@
 		[IHide, "JEF:Upper Image"]
 		[IHide, "JEF:Lower Image"]
 	]
-	// Adjust Image works only in Classic Mode.
-	[If, zrsB,
-		[IHide, "JEF:Image:Adjust Image"]
-		[IHide, "JEF:Image:Auto Fit to Model"]
+	// Move + Scale Gizmo and Auto Fit to Model work only in Classic Mode, with
+	// the overlay on (Auto Fit sits in Swap Side's place).
+	[If, zrsOk - zrsB,
+		[IShow, "JEF:Image Adjust:Move + Scale Gizmo"]
+		[IShow, "JEF:Auto Fit to Model"]
 		,
-		[IShow, "JEF:Image:Adjust Image"]
-		[IShow, "JEF:Image:Auto Fit to Model"]
+		[IHide, "JEF:Image Adjust:Move + Scale Gizmo"]
+		[IHide, "JEF:Auto Fit to Model"]
 	]
 	// A view's trash can shows only while it has an image.
-	[If, [FileExecute, zrsDll, "RSViewUsed", "0"], [IShow, "JEF:Views:Remove Front"], [IHide, "JEF:Views:Remove Front"]]
-	[If, [FileExecute, zrsDll, "RSViewUsed", "1"], [IShow, "JEF:Views:Remove Back"], [IHide, "JEF:Views:Remove Back"]]
-	[If, [FileExecute, zrsDll, "RSViewUsed", "2"], [IShow, "JEF:Views:Remove Right"], [IHide, "JEF:Views:Remove Right"]]
-	[If, [FileExecute, zrsDll, "RSViewUsed", "3"], [IShow, "JEF:Views:Remove Left"], [IHide, "JEF:Views:Remove Left"]]
-	[If, [FileExecute, zrsDll, "RSViewUsed", "4"], [IShow, "JEF:Views:Remove Top"], [IHide, "JEF:Views:Remove Top"]]
-	[If, [FileExecute, zrsDll, "RSViewUsed", "5"], [IShow, "JEF:Views:Remove Bottom"], [IHide, "JEF:Views:Remove Bottom"]]
+	[If, [FileExecute, zrsDll, "RSViewUsed", "0"], [IShow, "JEF:Load Images:Remove Front"], [IHide, "JEF:Load Images:Remove Front"]]
+	[If, [FileExecute, zrsDll, "RSViewUsed", "1"], [IShow, "JEF:Load Images:Remove Back"], [IHide, "JEF:Load Images:Remove Back"]]
+	[If, [FileExecute, zrsDll, "RSViewUsed", "2"], [IShow, "JEF:Load Images:Remove Right"], [IHide, "JEF:Load Images:Remove Right"]]
+	[If, [FileExecute, zrsDll, "RSViewUsed", "3"], [IShow, "JEF:Load Images:Remove Left"], [IHide, "JEF:Load Images:Remove Left"]]
+	[If, [FileExecute, zrsDll, "RSViewUsed", "4"], [IShow, "JEF:Load Images:Remove Top"], [IHide, "JEF:Load Images:Remove Top"]]
+	[If, [FileExecute, zrsDll, "RSViewUsed", "5"], [IShow, "JEF:Load Images:Remove Bottom"], [IHide, "JEF:Load Images:Remove Bottom"]]
 ]
 
 // Lights (orange) every switch that is on in the DLL and darkens the rest.
@@ -483,18 +506,18 @@
 	]
 ]
 
-// Turns Adjust Image off when it is on, else on.
+// Turns Move + Scale Gizmo off when it is on, else on.
 [RoutineDef, ZRSPressAdjust,
 	[If, [FileExecute, zrsDll, "RSIsOn", "adjust"],
 		[FileExecute, zrsDll, "RSAdjust", "0"]
 		,
 		[VarSet, zrsTick, [FileExecute, zrsDll, "RSAdjust", "2"]]
 		[If, zrsTick == 1,
-			[FileExecute, zrsDll, "RSStatus", "~Adjust Image: square moves, arms scale, ring turns (Shift: steps). Ctrl+Z undoes. Esc when done."]
+			[FileExecute, zrsDll, "RSStatus", "~Press Esc to Complete\nSquare and arrows move, arms scale (the corner one evenly; Shift: each way), ring turns (Shift: 15 degree steps). Ctrl+Z undoes."]
 			[FileExecute, zrsDll, "RSAdjust", "1"]
 			,
 			[If, zrsTick == 0, [FileExecute, zrsDll, "RSStatus", "~Jef: no reference image is showing. Snap to a view that has one."]]
-			[If, zrsTick == -2, [FileExecute, zrsDll, "RSStatus", "~Jef: Adjust Image works in Classic Mode."]]
+			[If, zrsTick == -2, [FileExecute, zrsDll, "RSStatus", "~Jef: Move + Scale Gizmo works in Classic Mode."]]
 		]
 	]
 ]
@@ -529,6 +552,70 @@
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressPureRef] [RoutineCall, ZRSAutoPersp] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]]
 	, 0, 0.45
 ]
+
+// Auto Fit to Model (Classic Mode) and Swap Side (PureRef Mode) take the same
+// place, left of Auto Persp; Reset is last.
+[IButton, "JEF:Auto Fit to Model",
+	"Fit the current reference to model image features using all available CPU cores. Snap to the matching view. To undo, turn on Move + Scale Gizmo and press Ctrl+Z.",
+	[If, zrsBusy == 0,
+		[VarSet, zrsBusy, 1]
+		[FileExecute, zrsDll, "RSStatus", "Fitting reference to model..."]
+		// The fit sees the whole model, however the canvas is framed: the
+		// camera is kept, set to the showing view's anchor (its zoom and
+		// position when its image was loaded, where its outline was saved;
+		// the rotation stays), the DLL waits until ZBrush's camera is there
+		// and the canvas has redrawn, and fits, and the camera goes back.
+		// The placement is kept against the model, so it follows the camera
+		// back. Build 277 pressed Transform:Fit, which did not apply before
+		// the fit when pressed from the script.
+		[TransformGet, zrsKx, zrsKy, zrsKz, zrsKsx, zrsKsy, zrsKsz, zrsKrx, zrsKry, zrsKrz]
+		[VarSet, zrsView, [FileExecute, zrsDll, "RSViewNow", "peek"]]
+		[VarSet, zrsOk, 0]
+		[If, zrsView >= 0,
+			[VarSet, zrsSx, [FileExecute, zrsDll, "RSViewGet", [StrMerge, zrsView, " 0"]]]
+			[VarSet, zrsPx, [FileExecute, zrsDll, "RSViewGet", [StrMerge, zrsView, " 1"]]]
+			[VarSet, zrsPy, [FileExecute, zrsDll, "RSViewGet", [StrMerge, zrsView, " 2"]]]
+			[If, zrsSx > 0, [If, zrsKsx > 0, [VarSet, zrsOk, 1]]]
+		]
+		[VarSet, zrsArgs, ""]
+		[If, zrsOk,
+			[TransformSet, zrsPx, zrsPy, zrsKz, zrsSx, zrsKsy * zrsSx / zrsKsx, zrsKsz * zrsSx / zrsKsx, zrsKrx, zrsKry, zrsKrz]
+			[IUpdate, 2]
+			[VarSet, zrsArgs, [StrMerge, "framed ", zrsSx, " ", zrsPx, " ", zrsPy]]
+		]
+		[FileExecute, zrsDll, "RSLog", [StrMerge, "auto fit pressed: framing ", zrsOk, ", ", zrsBuild]]
+		[VarSet, zrsTick, [FileExecute, zrsDll, "RSAutoFit", zrsArgs]]
+		[If, zrsOk,
+			[TransformSet, zrsKx, zrsKy, zrsKz, zrsKsx, zrsKsy, zrsKsz, zrsKrx, zrsKry, zrsKrz]
+			[IUpdate, 2]
+		]
+		[If, zrsTick == -10, [FileExecute, zrsDll, "RSStatus", "~Auto Fit: ZBrush did not move to the view the image was loaded at. Zoom out to show the whole model and try again."]]
+		[If, zrsTick == 1, [FileExecute, zrsDll, "RSStatus", "~Auto Fit applied. To undo, turn on Move + Scale Gizmo and press Ctrl+Z."]]
+		[If, zrsTick == -1, [FileExecute, zrsDll, "RSStatus", "~Auto Fit: turn Overlay on first."]]
+		[If, zrsTick == -2, [FileExecute, zrsDll, "RSStatus", "~Auto Fit: switch to Classic Mode first."]]
+		[If, zrsTick == -3, [FileExecute, zrsDll, "RSStatus", "~Auto Fit: snap to a view with a loaded reference."]]
+		[If, zrsTick == -4, [FileExecute, zrsDll, "RSStatus", "~Auto Fit: model depth is not ready. Let the canvas settle and try again."]]
+		[If, zrsTick == -5, [FileExecute, zrsDll, "RSStatus", "~Auto Fit: the visible and saved model outlines are incomplete. Zoom out to show the whole model and try again."]]
+		[If, zrsTick == -6, [FileExecute, zrsDll, "RSStatus", "~Auto Fit: the loaded reference could not be read. Reload the image and try again."]]
+		[If, zrsTick == -7, [FileExecute, zrsDll, "RSStatus", "~Auto Fit: image features do not match reliably. Check the view or adjust the image manually."]]
+		[If, zrsTick == -8, [FileExecute, zrsDll, "RSStatus", "~Auto Fit could not finish. Your placement is unchanged."]]
+		[If, zrsTick == -9, [FileExecute, zrsDll, "RSStatus", "~Auto Fit: placement changed during fitting. Let the canvas settle and try again."]]
+		[If, zrsTick == 0, [FileExecute, zrsDll, "RSStatus", "~Auto Fit is unavailable. Reload Jef.txt from the updated plugin folder."]]
+		[RoutineCall, ZRSImageSliders]
+		[VarSet, zrsBusy, 0]
+	]
+	, 0, 0.5
+]
+
+// Each press moves the panel to the other side ("left -1" toggles it): a
+// plain button, nothing to light. It shows only in PureRef Mode, in Auto Fit
+// to Model's place (which shows only in Classic Mode), so nothing moves.
+[IButton, "JEF:Swap Side",
+	"PureRef: move the panel to the other side of the canvas.",
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "left -1"] [VarSet, zrsBusy, 0]]
+	, 0, 0.5
+]
+
 // Auto Persp: a setting (lit while on), applied when the mode changes
 // (ZRSAutoPersp).
 [ISwitch, "JEF:Auto Persp", [FileExecute, zrsDll, "RSIsOn", "autopersp"],
@@ -540,11 +627,11 @@
 
 [IButton, "JEF:Reset",
 	"Snap to the Front view lined up with its reference, and put Gamma, Saturation and every image's size, place and turn back.",
-	// Asks first: it undoes every image's Adjust Image work.
+	// Asks first: it undoes every image's Move + Scale Gizmo work.
 	[If, [MessageOKCancel, "Reset snaps to the Front view and puts Gamma, Saturation and every image's size, place and turn back. This cannot be undone.", "JEF: Reset"],
 		[VarSet, zrsTick, [FileExecute, zrsDll, "RSAdjust", "3"]]
-		[ISet, "JEF:Image:Gamma", 1]
-		[ISet, "JEF:Image:Saturation", 100]
+		[ISet, "JEF:Image Adjust:Gamma", 1]
+		[ISet, "JEF:Image Adjust:Saturation", 100]
 		[RoutineCall, ZRSLevels]
 		[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
 		[If, [IGet, Transform:Edit] == 0,
@@ -565,20 +652,20 @@
 	, 0, 0.5
 ]
 
-// Each press moves the panel to the other side ("left -1" toggles it): a
-// plain button, nothing to light. Last of the row: it shows only in PureRef
-// Mode, and the buttons after it moved each time the mode changed.
-[IButton, "JEF:Swap Side",
-	"PureRef: move the panel to the other side of the canvas.",
-	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "left -1"] [VarSet, zrsBusy, 0]]
-	, 0, 0.5
+
+// One reference image per view, in Image Plane's order, after Add to Current.
+[ISubPalette, "JEF:Load Images", 1]
+
+// Loads an image for the view the camera is snapped to now, replacing the
+// one it has.
+[IButton, "JEF:Load Images:Add to Current",
+	"Load an image for the view the camera is snapped to now (Front, Back, Right, Left, Top or Bottom), replacing the one it has.",
+	[RoutineCall, ZRSAddCurrent]
+	[RoutineCall, ZRSShowHide]
+	, 0, 1
 ]
 
-
-// One reference image per view, in Image Plane's order.
-[ISubPalette, "JEF:Views", 1]
-
-[IButton, "JEF:Views:Load Front",
+[IButton, "JEF:Load Images:Load Front",
 	"Load the Front view's reference image (from any angle: it shows whenever the Front view is snapped to).",
 	[VarSet, zrsView, 0]
 	[VarSet, zrsMsg2, "Front"]
@@ -587,7 +674,7 @@
 	, 0, 0.8
 ]
 
-[IButton, "JEF:Views:Remove Front",
+[IButton, "JEF:Load Images:Remove Front",
 	"Remove the Front image, so another can be loaded.",
 	[VarSet, zrsView, 0]
 	[VarSet, zrsMsg2, "Front"]
@@ -596,7 +683,7 @@
 	, 0, 0.2, , "Jef_Data\trash.psd"
 ]
 
-[IButton, "JEF:Views:Load Back",
+[IButton, "JEF:Load Images:Load Back",
 	"Load the Back view's reference image (from any angle: it shows whenever the Back view is snapped to).",
 	[VarSet, zrsView, 1]
 	[VarSet, zrsMsg2, "Back"]
@@ -605,7 +692,7 @@
 	, 0, 0.8
 ]
 
-[IButton, "JEF:Views:Remove Back",
+[IButton, "JEF:Load Images:Remove Back",
 	"Remove the Back image, so another can be loaded.",
 	[VarSet, zrsView, 1]
 	[VarSet, zrsMsg2, "Back"]
@@ -614,7 +701,7 @@
 	, 0, 0.2, , "Jef_Data\trash.psd"
 ]
 
-[IButton, "JEF:Views:Load Right",
+[IButton, "JEF:Load Images:Load Right",
 	"Load the Right view's reference image (from any angle: it shows whenever the Right view is snapped to).",
 	[VarSet, zrsView, 2]
 	[VarSet, zrsMsg2, "Right"]
@@ -623,7 +710,7 @@
 	, 0, 0.8
 ]
 
-[IButton, "JEF:Views:Remove Right",
+[IButton, "JEF:Load Images:Remove Right",
 	"Remove the Right image, so another can be loaded.",
 	[VarSet, zrsView, 2]
 	[VarSet, zrsMsg2, "Right"]
@@ -632,7 +719,7 @@
 	, 0, 0.2, , "Jef_Data\trash.psd"
 ]
 
-[IButton, "JEF:Views:Load Left",
+[IButton, "JEF:Load Images:Load Left",
 	"Load the Left view's reference image (from any angle: it shows whenever the Left view is snapped to).",
 	[VarSet, zrsView, 3]
 	[VarSet, zrsMsg2, "Left"]
@@ -641,7 +728,7 @@
 	, 0, 0.8
 ]
 
-[IButton, "JEF:Views:Remove Left",
+[IButton, "JEF:Load Images:Remove Left",
 	"Remove the Left image, so another can be loaded.",
 	[VarSet, zrsView, 3]
 	[VarSet, zrsMsg2, "Left"]
@@ -650,7 +737,7 @@
 	, 0, 0.2, , "Jef_Data\trash.psd"
 ]
 
-[IButton, "JEF:Views:Load Top",
+[IButton, "JEF:Load Images:Load Top",
 	"Load the Top view's reference image (from any angle: it shows whenever the Top view is snapped to).",
 	[VarSet, zrsView, 4]
 	[VarSet, zrsMsg2, "Top"]
@@ -659,7 +746,7 @@
 	, 0, 0.8
 ]
 
-[IButton, "JEF:Views:Remove Top",
+[IButton, "JEF:Load Images:Remove Top",
 	"Remove the Top image, so another can be loaded.",
 	[VarSet, zrsView, 4]
 	[VarSet, zrsMsg2, "Top"]
@@ -668,7 +755,7 @@
 	, 0, 0.2, , "Jef_Data\trash.psd"
 ]
 
-[IButton, "JEF:Views:Load Bottom",
+[IButton, "JEF:Load Images:Load Bottom",
 	"Load the Bottom view's reference image (from any angle: it shows whenever the Bottom view is snapped to).",
 	[VarSet, zrsView, 5]
 	[VarSet, zrsMsg2, "Bottom"]
@@ -677,7 +764,7 @@
 	, 0, 0.8
 ]
 
-[IButton, "JEF:Views:Remove Bottom",
+[IButton, "JEF:Load Images:Remove Bottom",
 	"Remove the Bottom image, so another can be loaded.",
 	[VarSet, zrsView, 5]
 	[VarSet, zrsMsg2, "Bottom"]
@@ -686,56 +773,33 @@
 	, 0, 0.2, , "Jef_Data\trash.psd"
 ]
 
-// Adjust Image and the showing image's size and turn (typed or dragged:
-// each change is a step Ctrl+Z takes back while Adjust Image is on), then
+// Move + Scale Gizmo and the showing image's size and turn (typed or dragged:
+// each change is a step Ctrl+Z takes back while Move + Scale Gizmo is on), then
 // the reference's gamma and saturation, and the model's opacity over it.
 // Those start as saved in the DLL's display.txt.
-[ISubPalette, "JEF:Image", 1]
+[ISubPalette, "JEF:Image Adjust", 1]
 
-// A button, not a switch: Adjust Image also ends by Esc or a click off the
+// A button, not a switch: Move + Scale Gizmo also ends by Esc or a click off the
 // image, which the plugin cannot see to unlight a switch.
-[IButton, "JEF:Image:Adjust Image",
+[IButton, "JEF:Image Adjust:Move + Scale Gizmo",
 	"Move, scale and turn the image with the handles at its centre. Ctrl+Z undoes. Esc or a click off the image when done.",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressAdjust] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
 	, 0, 1
 ]
 
-[IButton, "JEF:Image:Auto Fit to Model",
-	"Fit the current reference to model image features using all available CPU cores. Snap to the matching view. Adjust Image then Ctrl+Z undoes.",
-	[If, zrsBusy == 0,
-		[VarSet, zrsBusy, 1]
-		[FileExecute, zrsDll, "RSStatus", "Fitting reference to model..."]
-		[VarSet, zrsTick, [FileExecute, zrsDll, "RSAutoFit", ""]]
-		[If, zrsTick == 1, [FileExecute, zrsDll, "RSStatus", "~Auto Fit applied. Adjust Image then Ctrl+Z to undo."]]
-		[If, zrsTick == -1, [FileExecute, zrsDll, "RSStatus", "~Auto Fit: turn Overlay on first."]]
-		[If, zrsTick == -2, [FileExecute, zrsDll, "RSStatus", "~Auto Fit: switch to Classic Mode first."]]
-		[If, zrsTick == -3, [FileExecute, zrsDll, "RSStatus", "~Auto Fit: snap to a view with a loaded reference."]]
-		[If, zrsTick == -4, [FileExecute, zrsDll, "RSStatus", "~Auto Fit: model depth is not ready. Let the canvas settle and try again."]]
-		[If, zrsTick == -5, [FileExecute, zrsDll, "RSStatus", "~Auto Fit: the visible and saved model outlines are incomplete. Zoom out to show the whole model and try again."]]
-		[If, zrsTick == -6, [FileExecute, zrsDll, "RSStatus", "~Auto Fit: the loaded reference could not be read. Reload the image and try again."]]
-		[If, zrsTick == -7, [FileExecute, zrsDll, "RSStatus", "~Auto Fit: image features do not match reliably. Check the view or adjust the image manually."]]
-		[If, zrsTick == -8, [FileExecute, zrsDll, "RSStatus", "~Auto Fit could not finish. Your placement is unchanged."]]
-		[If, zrsTick == -9, [FileExecute, zrsDll, "RSStatus", "~Auto Fit: placement changed during fitting. Let the canvas settle and try again."]]
-		[If, zrsTick == 0, [FileExecute, zrsDll, "RSStatus", "~Auto Fit is unavailable. Reload Jef.txt from the updated plugin folder."]]
-		[RoutineCall, ZRSImageSliders]
-		[VarSet, zrsBusy, 0]
-	]
-	, 0, 1
-]
-
-[ISlider, "JEF:Image:Gamma", [FileExecute, zrsDll, "RSDisplay", "gamma"] / 100, 0.01, 0.2, 3,
+[ISlider, "JEF:Image Adjust:Gamma", [FileExecute, zrsDll, "RSDisplay", "gamma"] / 100, 0.01, 0.2, 3,
 	"Gamma of the reference image: above 1 brightens its midtones, below 1 darkens them.",
 	[RoutineCall, ZRSLevels]
 	, 0, 1
 ]
 
-[ISlider, "JEF:Image:Saturation", [FileExecute, zrsDll, "RSDisplay", "sat"], 1, 0, 200,
+[ISlider, "JEF:Image Adjust:Saturation", [FileExecute, zrsDll, "RSDisplay", "sat"], 1, 0, 200,
 	"Saturation of the reference image, in percent: 0 is greyscale, 100 as loaded.",
 	[RoutineCall, ZRSLevels]
 	, 0, 1
 ]
 
-[ISlider, "JEF:Image:Model Opacity", [FileExecute, zrsDll, "RSDisplay", "modelop"] / 100, 0.01, 0, 1,
+[ISlider, "JEF:Image Adjust:Model Opacity", [FileExecute, zrsDll, "RSDisplay", "modelop"] / 100, 0.01, 0, 1,
 	"Classic: how solid the model is over the reference, as in Image Plane. 1 is solid, lower lets the reference show through the model.",
 	[RoutineCall, ZRSLevels]
 	, 0, 1
@@ -743,35 +807,35 @@
 
 // The showing image's size, place and turn, in their own sub-palette of
 // Image (build 233).
-[ISubPalette, "JEF:Image:Placement", 1]
+[ISubPalette, "JEF:Image Adjust:Placement Debug", 1]
 
-[ISlider, "JEF:Image:Placement:Height", [FileExecute, zrsDll, "RSImage", "height"], 0.001, 1, 1000,
+[ISlider, "JEF:Image Adjust:Placement Debug:Height", [FileExecute, zrsDll, "RSImage", "height"], 0.001, 1, 1000,
 	"The showing image's height, in percent of the image fitted to the document. Click and type a value.",
-	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSImage", [StrMerge, "height ", [IGet, "JEF:Image:Placement:Height"]]] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSImage", [StrMerge, "height ", [IGet, "JEF:Image Adjust:Placement Debug:Height"]]] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
 	, 0, 0.5
 ]
 
-[ISlider, "JEF:Image:Placement:Width", [FileExecute, zrsDll, "RSImage", "width"], 0.001, 1, 1000,
+[ISlider, "JEF:Image Adjust:Placement Debug:Width", [FileExecute, zrsDll, "RSImage", "width"], 0.001, 1, 1000,
 	"The showing image's width, in percent of the image fitted to the document. Click and type a value.",
-	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSImage", [StrMerge, "width ", [IGet, "JEF:Image:Placement:Width"]]] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSImage", [StrMerge, "width ", [IGet, "JEF:Image Adjust:Placement Debug:Width"]]] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
 	, 0, 0.5
 ]
 
-[ISlider, "JEF:Image:Placement:X", [FileExecute, zrsDll, "RSImage", "x"], 0.01, -2000, 2000,
+[ISlider, "JEF:Image Adjust:Placement Debug:X", [FileExecute, zrsDll, "RSImage", "x"], 0.01, -2000, 2000,
 	"The showing image's centre, across: document pixels right of where it is fitted. Click and type a value.",
-	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSImage", [StrMerge, "x ", [IGet, "JEF:Image:Placement:X"]]] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSImage", [StrMerge, "x ", [IGet, "JEF:Image Adjust:Placement Debug:X"]]] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
 	, 0, 0.5
 ]
 
-[ISlider, "JEF:Image:Placement:Y", [FileExecute, zrsDll, "RSImage", "y"], 0.01, -2000, 2000,
+[ISlider, "JEF:Image Adjust:Placement Debug:Y", [FileExecute, zrsDll, "RSImage", "y"], 0.01, -2000, 2000,
 	"The showing image's centre, down: document pixels below where it is fitted. Click and type a value.",
-	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSImage", [StrMerge, "y ", [IGet, "JEF:Image:Placement:Y"]]] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSImage", [StrMerge, "y ", [IGet, "JEF:Image Adjust:Placement Debug:Y"]]] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
 	, 0, 0.5
 ]
 
-[ISlider, "JEF:Image:Placement:Turn", [FileExecute, zrsDll, "RSImage", "turn"], 0.001, -180, 180,
+[ISlider, "JEF:Image Adjust:Placement Debug:Turn", [FileExecute, zrsDll, "RSImage", "turn"], 0.001, -180, 180,
 	"The showing image's turn about its centre, in degrees clockwise. Click and type a value.",
-	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSImage", [StrMerge, "turn ", [IGet, "JEF:Image:Placement:Turn"]]] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSImage", [StrMerge, "turn ", [IGet, "JEF:Image Adjust:Placement Debug:Turn"]]] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
 	, 0, 1
 ]
 
@@ -849,11 +913,42 @@
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "b 5"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "b 5"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]], 0, 0.333]
 
-// A Jef project opens with the linked ZBrush project.
-[IButton, "JEF:About",
-	"Show which build is running and whether the helper DLL loads.",
-	[VarSet, zrsTick, [FileExecute, zrsDll, "RSVersion"]]
-	[Note, [StrMerge, "Jef ", zrsBuild, "\nDLL build ", zrsTick, " (needs ", zrsDllBuild, ")\n", [FileNameResolvePath, zrsDll]]]
+// About + Hotkeys: the DLL shows the running build and a table of Jef's
+// hotkeys; click one, press the new keys, then Enter sets it (Esc cancels).
+// The DLL keeps them in hotkeys.txt; the script applies them here and at
+// every start (below).
+[RoutineDef, ZRSApplyHotkeys,
+	[ISetHotkey, "JEF:Overlay", [FileExecute, zrsDll, "RSHotkeys", "get 0"]]
+	[ISetHotkey, "JEF:Overlay Off", [FileExecute, zrsDll, "RSHotkeys", "get 1"]]
+	[ISetHotkey, "JEF:Classic Mode", [FileExecute, zrsDll, "RSHotkeys", "get 2"]]
+	[ISetHotkey, "JEF:PureRef Mode", [FileExecute, zrsDll, "RSHotkeys", "get 3"]]
+	[ISetHotkey, "JEF:Swap Side", [FileExecute, zrsDll, "RSHotkeys", "get 4"]]
+	[ISetHotkey, "JEF:Image Adjust:Move + Scale Gizmo", [FileExecute, zrsDll, "RSHotkeys", "get 5"]]
+	[ISetHotkey, "JEF:Auto Fit to Model", [FileExecute, zrsDll, "RSHotkeys", "get 6"]]
+	[ISetHotkey, "JEF:Multiview:Multiview", [FileExecute, zrsDll, "RSHotkeys", "get 7"]]
+	[ISetHotkey, "JEF:Load Images:Add to Current", [FileExecute, zrsDll, "RSHotkeys", "get 8"]]
+]
+
+[IButton, "JEF:About + Hotkeys",
+	"Show which build is running, and see or change Jef's hotkeys.",
+	[VarSet, zrsArgs, [StrMerge, "show ", zrsDllBuild]]
+	[VarSet, zrsArgs, [StrMerge, zrsArgs, " ", [IGetHotkey, "JEF:Overlay"]]]
+	[VarSet, zrsArgs, [StrMerge, zrsArgs, " ", [IGetHotkey, "JEF:Overlay Off"]]]
+	[VarSet, zrsArgs, [StrMerge, zrsArgs, " ", [IGetHotkey, "JEF:Classic Mode"]]]
+	[VarSet, zrsArgs, [StrMerge, zrsArgs, " ", [IGetHotkey, "JEF:PureRef Mode"]]]
+	[VarSet, zrsArgs, [StrMerge, zrsArgs, " ", [IGetHotkey, "JEF:Swap Side"]]]
+	[VarSet, zrsArgs, [StrMerge, zrsArgs, " ", [IGetHotkey, "JEF:Image Adjust:Move + Scale Gizmo"]]]
+	[VarSet, zrsArgs, [StrMerge, zrsArgs, " ", [IGetHotkey, "JEF:Auto Fit to Model"]]]
+	[VarSet, zrsArgs, [StrMerge, zrsArgs, " ", [IGetHotkey, "JEF:Multiview:Multiview"]]]
+	[VarSet, zrsArgs, [StrMerge, zrsArgs, " ", [IGetHotkey, "JEF:Load Images:Add to Current"]]]
+	// 1 + the number of hotkeys changed; 0 means the DLL did not load.
+	[VarSet, zrsTick, [FileExecute, zrsDll, "RSHotkeys", zrsArgs]]
+	[If, zrsTick < 1,
+		[Note, [StrMerge, "Jef ", zrsBuild, "\nThe helper DLL did not load (needs build ", zrsDllBuild, ")\n", [FileNameResolvePath, zrsDll]]]
+		,
+		[FileExecute, zrsDll, "RSLog", [StrMerge, "about + hotkeys: ", zrsTick - 1, " changed"]]
+		[If, zrsTick > 1, [RoutineCall, ZRSApplyHotkeys]]
+	]
 	, 0, 1
 ]
 
@@ -875,7 +970,7 @@
 [IEnable, "JEF:PureRef Mode"]
 [IEnable, "JEF:Swap Side"]
 [IEnable, "JEF:Auto Persp"]
-[IEnable, "JEF:Image:Adjust Image"]
+[IEnable, "JEF:Image Adjust:Move + Scale Gizmo"]
 [IEnable, "JEF:Multiview:Multiview"]
 [IEnable, "JEF:Multiview:3D Auto Track"]
 [IEnable, "JEF:Multiview:Symmetry"]
@@ -900,18 +995,29 @@
 [FileExecute, zrsDll, "RSMenuBar"]
 
 // Hotkeys, as ZBrush codes them: the key's lower-case character plus 256
-// for Shift, 512 for Ctrl and 1024 for Alt (so Ctrl+Alt is 1536). Each is
-// set only while the item has none, so one you assign yourself (Ctrl+Alt+
-// click the button, then press the key; Preferences > Hotkeys > Store keeps
-// it) is never overwritten. In order: Ctrl+Alt+O Overlay, Ctrl+Alt+Shift+O
-// Overlay Off, Ctrl+Alt+C Classic, Ctrl+Alt+P PureRef, Ctrl+Alt+S Swap Side,
-// Ctrl+Alt+A Adjust Image, Ctrl+Alt+F Auto Fit to Model, Ctrl+Alt+M
-// Multiview.
-[If, [IGetHotkey, "JEF:Overlay"] == 0, [ISetHotkey, "JEF:Overlay", 1647]]
-[If, [IGetHotkey, "JEF:Overlay Off"] == 0, [ISetHotkey, "JEF:Overlay Off", 1903]]
-[If, [IGetHotkey, "JEF:Classic Mode"] == 0, [ISetHotkey, "JEF:Classic Mode", 1635]]
-[If, [IGetHotkey, "JEF:PureRef Mode"] == 0, [ISetHotkey, "JEF:PureRef Mode", 1648]]
-[If, [IGetHotkey, "JEF:Swap Side"] == 0, [ISetHotkey, "JEF:Swap Side", 1651]]
-[If, [IGetHotkey, "JEF:Image:Adjust Image"] == 0, [ISetHotkey, "JEF:Image:Adjust Image", 1633]]
-[If, [IGetHotkey, "JEF:Image:Auto Fit to Model"] == 0, [ISetHotkey, "JEF:Image:Auto Fit to Model", 1638]]
-[If, [IGetHotkey, "JEF:Multiview:Multiview"] == 0, [ISetHotkey, "JEF:Multiview:Multiview", 1645]]
+// for Shift, 512 for Ctrl and 1024 for Alt (so Ctrl+Alt is 1536), 0 for
+// none. One set in About + Hotkeys (hotkeys.txt; RSHotkeys "saved i" is -1
+// when there is none) is always applied. Otherwise Jef's default is set only
+// while the item has no hotkey, so one assigned the ZBrush way stays. In
+// order: Ctrl+Alt+O Overlay, Ctrl+Alt+Shift+O Overlay Off, Ctrl+Alt+C
+// Classic, Ctrl+Alt+P PureRef, Ctrl+Alt+S Swap Side, Ctrl+Alt+A Move + Scale
+// Gizmo, Ctrl+Alt+F Auto Fit to Model, Ctrl+Alt+M Multiview, Ctrl+Alt+L Add
+// to Current.
+[VarSet, zrsTick, [FileExecute, zrsDll, "RSHotkeys", "saved 0"]]
+[If, zrsTick >= 0, [ISetHotkey, "JEF:Overlay", zrsTick], [If, [IGetHotkey, "JEF:Overlay"] == 0, [ISetHotkey, "JEF:Overlay", 1647]]]
+[VarSet, zrsTick, [FileExecute, zrsDll, "RSHotkeys", "saved 1"]]
+[If, zrsTick >= 0, [ISetHotkey, "JEF:Overlay Off", zrsTick], [If, [IGetHotkey, "JEF:Overlay Off"] == 0, [ISetHotkey, "JEF:Overlay Off", 1903]]]
+[VarSet, zrsTick, [FileExecute, zrsDll, "RSHotkeys", "saved 2"]]
+[If, zrsTick >= 0, [ISetHotkey, "JEF:Classic Mode", zrsTick], [If, [IGetHotkey, "JEF:Classic Mode"] == 0, [ISetHotkey, "JEF:Classic Mode", 1635]]]
+[VarSet, zrsTick, [FileExecute, zrsDll, "RSHotkeys", "saved 3"]]
+[If, zrsTick >= 0, [ISetHotkey, "JEF:PureRef Mode", zrsTick], [If, [IGetHotkey, "JEF:PureRef Mode"] == 0, [ISetHotkey, "JEF:PureRef Mode", 1648]]]
+[VarSet, zrsTick, [FileExecute, zrsDll, "RSHotkeys", "saved 4"]]
+[If, zrsTick >= 0, [ISetHotkey, "JEF:Swap Side", zrsTick], [If, [IGetHotkey, "JEF:Swap Side"] == 0, [ISetHotkey, "JEF:Swap Side", 1651]]]
+[VarSet, zrsTick, [FileExecute, zrsDll, "RSHotkeys", "saved 5"]]
+[If, zrsTick >= 0, [ISetHotkey, "JEF:Image Adjust:Move + Scale Gizmo", zrsTick], [If, [IGetHotkey, "JEF:Image Adjust:Move + Scale Gizmo"] == 0, [ISetHotkey, "JEF:Image Adjust:Move + Scale Gizmo", 1633]]]
+[VarSet, zrsTick, [FileExecute, zrsDll, "RSHotkeys", "saved 6"]]
+[If, zrsTick >= 0, [ISetHotkey, "JEF:Auto Fit to Model", zrsTick], [If, [IGetHotkey, "JEF:Auto Fit to Model"] == 0, [ISetHotkey, "JEF:Auto Fit to Model", 1638]]]
+[VarSet, zrsTick, [FileExecute, zrsDll, "RSHotkeys", "saved 7"]]
+[If, zrsTick >= 0, [ISetHotkey, "JEF:Multiview:Multiview", zrsTick], [If, [IGetHotkey, "JEF:Multiview:Multiview"] == 0, [ISetHotkey, "JEF:Multiview:Multiview", 1645]]]
+[VarSet, zrsTick, [FileExecute, zrsDll, "RSHotkeys", "saved 8"]]
+[If, zrsTick >= 0, [ISetHotkey, "JEF:Load Images:Add to Current", zrsTick], [If, [IGetHotkey, "JEF:Load Images:Add to Current"] == 0, [ISetHotkey, "JEF:Load Images:Add to Current", 1644]]]

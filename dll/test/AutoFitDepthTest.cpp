@@ -73,11 +73,42 @@ int main(int argc,char** argv) {
 	Check(fit==1 && fabs(gOverlay.imgSX-1)<0.02 && fabs(gOverlay.imgX)<3 && fabs(gOverlay.imgY)<3,
 		"full Auto Fit applies the recovered photo placement");
 	Check(!gAdjustUndo.empty() && gAdjustUndo.back()==before,"full Auto Fit keeps the previous placement as one undo step");
+	// The result does not depend on where the image was before: a placement
+	// moved, scaled and turned off by hand fits back to the same place.
+	{
+		const auto good=AdjustNow();
+		const AdjustState starts[]={{2.4,2.4,-260,180,-25},{0.35,0.35,230,-150,40},{1,1,0,0,0}};
+		bool same=fit==1;
+		for(const auto& s:starts) {
+			AdjustApply(s);
+			const int again=AutoFitOnOverlay();
+			const auto got=AdjustNow();
+			const bool ok=again==1 && fabs(got.sx-good.sx)<.01 && fabs(got.x-good.x)<1 && fabs(got.y-good.y)<1 && fabs(got.rot-good.rot)<.5;
+			if(!ok) printf("  from width %.2f x %.0f y %.0f turn %.0f: result %d, width %.4f x %.2f y %.2f turn %.2f\n",s.sx,s.x,s.y,s.rot,again,got.sx,got.x,got.y,got.rot);
+			same=same && ok;
+		}
+		Check(same,"Auto Fit gives the same placement from a badly moved, scaled and turned start");
+		AdjustApply(good);
+	}
 	// An empty plane has no model to fit: refused, the placement left alone.
 	std::fill(plane.begin(),plane.end(),32608.0f);
 	const auto fitted=AdjustNow();
 	Check(AutoFitOnOverlay()!=1 && AdjustNow()==fitted,"an empty depth plane is refused and the placement kept");
 	plane=cleanPlane;
+	// Zoomed in so only a sliver of the model is on screen (the viewport a
+	// strip across its middle), with its whole outline saved: most of the
+	// silhouette would be borrowed, so Auto Fit refuses and keeps the placement.
+	{
+		const View keep=gViews[0];
+		static_cast<View&>(gViews[0])=savedOutline; gViews[0].used=true; gViews[0].path=gOverlayPath;
+		gViewX0=0; gViewX1=w; gViewY0=225; gViewY1=255;
+		const auto placed=AdjustNow();
+		const int sliver=AutoFitOnOverlay();
+		if(sliver!=-5) printf("  sliver of the model: result %d\n",sliver);
+		Check(sliver==-5 && AdjustNow()==placed,"a model mostly off screen is refused and the placement kept");
+		gViewX0=gViewX1=gViewY0=gViewY1=0;
+		gViews[0]=keep;
+	}
 	if(argc>=5 && atoi(argv[3])>0 && atoi(argv[4])>0) {
 		const bool side=argc>=8 && strcmp(argv[7],"side")==0;
 		// A case may carry its own view slot, anchor and benchmark placement

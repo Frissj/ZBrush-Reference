@@ -38,36 +38,33 @@ Jef was called JRef before build 266. Installing it removes the old
 
 ## Getting started
 
-1. Put the model in Edit mode and snap to a view, for example Front.
-2. Open **JEF > Views** and press **Load Front** to pick the image.
-3. Press **Overlay**. Jef finds the canvas, and the image appears behind the
-   model.
-4. If the image needs lining up, press **Adjust Image**. Drag inside it to move
-   it, and drag a corner or edge (or right-drag) to scale it. Click off the
-   image or press Esc when you're done.
-5. Load the other views the same way. Each one shows whenever you snap to its
+1. Put the model in Edit mode and press **Overlay**. Jef finds the canvas.
+2. Snap to a view, for example Front, open **JEF > Load Images** and press
+   **Add to Current** (or **Load Front**) to pick the image. It appears behind
+   the model.
+3. If the image needs lining up, press **Image Adjust > Move + Scale Gizmo**.
+   Drag inside it to move it, and drag a corner or edge (or right-drag) to
+   scale it. Click off the image or press Esc when you're done.
+4. Load the other views the same way. Each one shows whenever you snap to its
    view.
 
 ## Controls
 
-All controls are in the **JEF** menu.
+All controls are in the **JEF** menu, from the top:
 
 | Control | What it does |
 | --- | --- |
-| Overlay | Turns the overlay on. |
-| Overlay Off | Hides the overlay. |
-| Classic / PureRef | The display mode: the image behind the model, or in a panel at the side. |
+| Overlay / Overlay Off | Turns the overlay on, or hides it. |
+| Classic Mode / PureRef Mode | The display mode: the image behind the model, or in a panel at the side. |
+| Auto Fit to Model | Classic only. Fits the current reference silhouette to the visible model, searching scale, position and rotation across the available CPU cores. Snap to the matching view first. It briefly returns to the zoom and position the image was loaded at, to fit against the whole model, then puts your view back, so it doesn't matter how far you're zoomed in. If the model still isn't mostly on screen there, it asks you to zoom out instead of guessing. Works best with a plain photo background. Saves the placement with the project; turn on Move + Scale Gizmo and press Ctrl+Z to undo. |
+| Swap Side | PureRef only, in Auto Fit's place. Moves the panel to the other side of the canvas. The panel covers ZBrush's Thumbnail View, and the navigation head and axis gizmo in the canvas's top-right corner, until you move the mouse over it. |
 | Auto Persp | Each time you change mode, puts ZBrush's **Persp** back as you last had it in that mode. At first it's on in PureRef and off in Classic. |
-| Reset | Snaps to the Front view lined up with its image. Also resets Gamma, Saturation and every image's Adjust Image size and position. Asks first, since it can't be undone. |
-| Swap Side | Moves the PureRef panel to the other side of the canvas. Only shown in PureRef. The panel covers ZBrush's Thumbnail View, and the navigation head and axis gizmo in the canvas's top-right corner, until you move the mouse over it. |
-| Adjust Image | Moves and scales the current image to line it up with the model. Only shown in Classic. |
-| Auto Fit to Model | In Classic, fits the current reference silhouette to the visible model, searching scale, position and rotation across the available CPU cores. Snap to the matching view, show the whole model and let the canvas settle first. Works best with a plain photo background. Saves the placement with the project; turn on Adjust Image and press Ctrl+Z to undo. |
-| Anchor | Records the current zoom and position as the 1:1 match with the image. |
-| Views | **Load** and **Remove** each view's image. The trash can (Remove) shows only once a view has an image. |
-| Image | **Gamma** and **Saturation** of the images; **Model Opacity** lets the reference show through the model in Classic. **Placement** holds the current image's **Height**, **Width**, **X**, **Y** and **Turn**. |
+| Reset | Snaps to the Front view lined up with its image. Also resets Gamma, Saturation and every image's size and position. Asks first, since it can't be undone. |
+| Load Images | **Add to Current** loads an image for the view the camera is snapped to now, replacing the one it has (snap first). Below it, **Load** and **Remove** each view's image; the trash can (Remove) shows only once a view has an image. |
+| Image Adjust | **Move + Scale Gizmo** (Classic only) moves, scales and turns the current image to line it up with the model: the centre square moves it, the arrows past the scale handles move it along one axis, the arms scale it (the corner handle evenly, or each way with Shift) and the ring turns it. Press Esc to complete. **Gamma** and **Saturation** of the images; **Model Opacity** lets the reference show through the model in Classic. **Placement Debug** holds the current image's **Height**, **Width**, **X**, **Y** and **Turn** as numbers. |
 | Multiview | **Multiview** (on by default) shows two views in the PureRef panel. **Zoom Out Scale PureRef** shows the panel's images that many times smaller than the model (default 2). **3D Auto Track** (on by default) keeps the other view on the part you're looking at, with or without **Persp**. **Symmetry** (on by default) centres the views left to right on the middle of the model: a line along its X axis through the point you're looking at, halfway between where it enters and leaves the model. |
 | Upper Image / Lower Image | Which views Multiview shows, top and bottom. |
-| Project | **Open Project** opens a saved Jef project. **About** shows the running build. |
+| About + Hotkeys | The running build, and a table of Jef's hotkeys you can change. |
 
 ## Hotkeys
 
@@ -75,17 +72,20 @@ All controls are in the **JEF** menu.
 | --- | --- |
 | Ctrl+Alt+O | Overlay |
 | Ctrl+Alt+Shift+O | Overlay Off |
-| Ctrl+Alt+C | Classic |
-| Ctrl+Alt+P | PureRef |
+| Ctrl+Alt+C | Classic Mode |
+| Ctrl+Alt+P | PureRef Mode |
 | Ctrl+Alt+S | Swap Side |
-| Ctrl+Alt+A | Adjust Image |
+| Ctrl+Alt+A | Move + Scale Gizmo |
 | Ctrl+Alt+F | Auto Fit to Model |
 | Ctrl+Alt+M | Multiview |
+| Ctrl+Alt+L | Add to Current |
 
-To change one, assign it the ZBrush way: hold Ctrl+Alt, click the button,
-then press the new key, and use **Preferences > Hotkeys > Store** to keep it.
-Jef only sets its hotkey on a button that has none, so yours stays.
-
+To change one, open **About + Hotkeys**, click its hotkey, press the new
+keys, then Enter to set it (Esc cancels, Backspace sets none). A key another
+Jef control had moves to the new one. **Defaults** puts Jef's back. Jef keeps
+them in `Jef_Data\hotkeys.txt` and sets them every time ZBrush starts. Until
+you change one there, Jef only sets its default on a control that has no
+hotkey, so one assigned the ZBrush way (Ctrl+Alt+click) stays.
 ## Projects
 
 Auto Fit uses the loaded photo and ZBrush's current canvas depth directly;
@@ -147,6 +147,11 @@ position and scale) are read from the instructions that use them; the
 rest are 2023.1.1's, and Jef checks that what it reads through them is
 sane before using it.
 
+ZBrush 2022.0.6 has also been checked: every pattern matches, and its
+camera block sits 0xA8 lower (position 0x7B0, scale 0x7C8, rotation 0x808).
+The rotation is read 0x40 after the scale, and is used only if it is a
+rotation times a uniform scale.
+
 On a ZBrush it can't read, Overlay says so and `nav_log.txt` gets the
 ZBrush version and every pattern that didn't match; nothing else is
 affected, and ZBrush's code is never changed. Projects work on any ZBrush
@@ -175,7 +180,7 @@ newer build here.
 - Jef writes a log to `Jef_Data\nav_log.txt` next to the installed DLL. It
   records whether it found ZBrush's data (the `native:` line), view snaps,
   Auto Fit and each project it opened.
-- **Project > About** shows which build is running and whether the DLL loaded.
+- **About + Hotkeys** shows which build is running and whether the DLL loaded.
 - If Overlay says this ZBrush is not one Jef can read, check that ZBrush is
   2023.1.1 and send `nav_log.txt`.
 - Known limit: Model Opacity shows the reference through the model only where

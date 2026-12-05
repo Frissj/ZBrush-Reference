@@ -8,7 +8,7 @@
 // Objects (offsets in bytes):
 //   document D = *g_ZDocument
 //     D+0x858 position x y z (TransformGet's), D+0x870 scale x y z,
-//     D+0x8B0 3x3 rotation matrix times the scale (row-major floats),
+//     D+0x8B0 (scale + 0x40) 3x3 rotation matrix times the scale (row-major floats),
 //     D+160 the composite image I (pointer), D+792 the view V (pointer),
 //     D+1064 depth at and above which a pixel is empty (float)
 //   image: +64 width, +68 height (floats), +144 memory handle whose data
@@ -67,6 +67,9 @@ struct State {
 	// Field offsets read from ZBrush's own instructions when found (else the
 	// values of ZBrush 2023.1.1, where they were found with IDA).
 	uint32_t oDocView = 792, oCamPos = 0x858, oCamScale = 0x870;
+	// The rotation matrix follows the scale by 0x40 (2023.1.1: 0x870/0x8B0;
+	// 2022.0.6: 0x7C8/0x808, the whole camera block 0xA8 lower).
+	uint32_t CamRot() const { return oCamScale + 0x40; }
 	uintptr_t lo = 0, hi = 0;  // ZBrush.exe's image
 };
 inline State& S() { static State s; return s; }
@@ -299,6 +302,18 @@ inline bool LayerDepth(Img& out)
 	return Get(d + 232 + 16 * static_cast<uintptr_t>(cur), layer) && layer && Get(layer + 272, p) && ImageOf(p, out);
 }
 
+// The current layer's plane at off (272 depth, 280 shaded colour, laid out as
+// the composite's): the last finished frame, while the composite holds the
+// one being drawn.
+inline bool LayerPlane(int off, Img& out)
+{
+	uintptr_t d = Doc(), layer = 0, p = 0;
+	int count = 0, cur = 0;
+	if (!d || !Get(d + 492, count) || !Get(d + 496, cur) || count < 1 || count > 256 || cur < 0 || cur >= count)
+		return false;
+	return Get(d + 232 + 16 * static_cast<uintptr_t>(cur), layer) && layer && Get(layer + off, p) && ImageOf(p, out);
+}
+
 inline float EmptyDepth()
 {
 	float e = 0;
@@ -409,8 +424,19 @@ inline bool Camera(double pos[3], double scale[3], double rot[9])
 	const uintptr_t d = Doc();
 	float p[3], s[3], m[9];
 	const State& st = S();
-	if (!d || !Get(d + st.oCamPos, p) || !Get(d + st.oCamScale, s) || !Get(d + 0x8B0, m))
+	if (!d || !Get(d + st.oCamPos, p) || !Get(d + st.oCamScale, s) || !Get(d + st.CamRot(), m))
 		return false;
+	// The matrix must be a rotation times the scale: rows of equal length,
+	// at right angles. Anything else is not the camera, so give up.
+	double len[3];
+	for (int r = 0; r < 3; ++r)
+		len[r] = sqrt(double(m[r * 3]) * m[r * 3] + double(m[r * 3 + 1]) * m[r * 3 + 1] + double(m[r * 3 + 2]) * m[r * 3 + 2]);
+	for (int i = 0; i < 3; ++i)
+		for (int j = i + 1; j < 3; ++j) {
+			const double dot = double(m[i * 3]) * m[j * 3] + double(m[i * 3 + 1]) * m[j * 3 + 1] + double(m[i * 3 + 2]) * m[j * 3 + 2];
+			if (!(len[i] > 1e-9 && len[j] > 1e-9) || fabs(dot) > 0.02 * len[i] * len[j] || fabs(len[i] - len[j]) > 0.02 * (len[i] + len[j]))
+				return false;
+		}
 	for (int k = 0; k < 3; ++k) {
 		pos[k] = p[k];
 		scale[k] = s[k];

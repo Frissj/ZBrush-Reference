@@ -260,59 +260,6 @@ static void Window(double r, double& midX, double& midY, double half[2])
 	half[1] = (vy1 - vy0) * 0.5 / r;
 }
 
-// The image's size through pans and zooms (HoldScale, as FollowCamera drives
-// it): the size shown, ZBrush's zoom times fix, after each sequence. False
-// for any off by over 0.5% from what it should be.
-static bool ScaleTests()
-{
-	struct Step { bool hold; double r; };
-	auto run = [](const std::vector<Step>& steps) {
-		ScaleHold h;
-		double ratio = steps.front().r, fix = 1;
-		for (const Step& s : steps) {
-			HoldScale(h, s.hold, ratio, s.r, fix);
-			ratio = s.r;
-		}
-		HoldScale(h, false, ratio, ratio, fix);
-		return ratio * fix;
-	};
-	std::vector<Step> jitter, zoom, small;
-	// A pan at zoom 2.5, ZBrush's scale reading 2.48 to 2.52 through it.
-	for (int i = 0; i <= 30; ++i)
-		jitter.push_back({i > 0, 2.5 + 0.02 * sin(i * 0.7)});
-	jitter.push_back({false, 2.5});
-	// Alt + right drag zooms out to 0.47 and back to 0.83, read as pans.
-	for (int i = 0; i <= 30; ++i)
-		zoom.push_back({i > 0, 1.0 - 0.53 * i / 30});
-	zoom.push_back({false, 0.47});
-	for (int i = 0; i <= 30; ++i)
-		zoom.push_back({i > 0, 0.47 + 0.36 * i / 30});
-	zoom.push_back({false, 0.83});
-	// Twenty short zooms in of 3% each, inside pans.
-	double r = 1;
-	small.push_back({false, r});
-	for (int k = 0; k < 20; ++k) {
-		for (int i = 1; i <= 5; ++i)
-			small.push_back({true, r * (1 + 0.03 * i / 5)});
-		r *= 1.03;
-		small.push_back({false, r});
-	}
-	struct Case { const char* name; double shown, want; };
-	const Case cases[] = {
-		{"pan with ZBrush's jitter", run(jitter), 2.5},
-		{"zooms out and in read as pans", run(zoom), 0.83},
-		{"twenty 3% zooms inside pans", run(small), r},
-	};
-	bool ok = true;
-	printf("image size through pans and zooms:\n");
-	for (const Case& c : cases) {
-		const bool pass = fabs(c.shown / c.want - 1) <= 0.005;
-		ok = ok && pass;
-		printf("  %-32s shown at %.4f, should be %.4f: %s\n", c.name, c.shown, c.want, pass ? "pass" : "FAIL");
-	}
-	return ok;
-}
-
 // A view's saved silhouette with a palette drawn over the empty canvas next
 // to the model and over part of the model (SampleSilhouette, as recording,
 // matching and the refresh use it): the blits mark what is drawn over the
@@ -404,7 +351,6 @@ static bool FollowTests()
 	gOverlay.ratio = 1;
 	gOverlay.px = 500;
 	gOverlay.py = 400;
-	gImageScaleHold = ScaleHold();
 	DWORD now = 100000;
 	double pos[3] = {500, 400, 0}, sc[3] = {40, 40, 40}, m[9];
 	FollowCamera(pos, sc, flat, false, now);
@@ -425,19 +371,22 @@ static bool FollowTests()
 	FollowCamera(pos, sc, m, false, now += 16);
 	FollowCamera(pos, sc, m, false, now += 300);
 	const bool settled = !Turning();
-	// The pan, from a fresh layout.
+	// A zoom drag, from a fresh layout: the button down, ZBrush's position
+	// moving (it zooms about the cursor) and its scale going out 20% and back
+	// in small and wavering steps. The image must be at ZBrush's zoom on every
+	// frame (builds up to 278 held it, then jumped it: the image shook).
 	gOverlay.offX = gOverlay.offY = 0;
 	gOverlay.fix = 1;
 	sc[0] = 40;
-	gImageScaleHold = ScaleHold();
 	FollowCamera(pos, sc, m, false, now += 16);
 	bool panTurning = false, panHeld = true;
-	for (int i = 1; i <= 20; ++i) {
+	for (int i = 1; i <= 40; ++i) {
 		pos[0] += 5;
-		sc[0] = 40 * (1 + 0.004 * sin(i * 0.9));
+		pos[1] -= 3;
+		sc[0] = 40 * (1 + 0.2 * sin(i * 3.14159265 / 40) + 0.004 * sin(i * 0.9));
 		FollowCamera(pos, sc, m, true, now += 16);
 		panTurning = panTurning || Turning();
-		panHeld = panHeld && fabs(gOverlay.ratio * gOverlay.fix - 1) < 1e-9;
+		panHeld = panHeld && fabs(gOverlay.ratio * gOverlay.fix - sc[0] / 40) < 1e-9;
 	}
 	sc[0] = 40;
 	FollowCamera(pos, sc, m, false, now += 16);
@@ -448,12 +397,11 @@ static bool FollowTests()
 	const double zoomSize = gOverlay.ratio * gOverlay.fix;
 	const bool zoomOk = fabs(zoomSize - 1.3) < 1e-9;
 	gOverlay = OverlayState();
-	gImageScaleHold = ScaleHold();
 	gTurning = false;
 	printf("the reference through ZBrush's camera:\n");
 	printf("  turn: turning %d, size %.4f, offset %.2f %.2f: %s\n", turnSeen, turnSize, offX, offY, turnOk ? "pass" : "FAIL");
 	printf("  still after the turn: turning %d: %s\n", !settled, settled ? "pass" : "FAIL");
-	printf("  pan: turning %d, size held %d: %s\n", panTurning, panHeld, panOk ? "pass" : "FAIL");
+	printf("  pan and zoom drag: turning %d, at ZBrush's zoom every frame %d: %s\n", panTurning, panHeld, panOk ? "pass" : "FAIL");
 	printf("  zoom x1.3: size %.4f: %s\n", zoomSize, zoomOk ? "pass" : "FAIL");
 	return turnOk && settled && panOk && zoomOk;
 }
@@ -472,7 +420,7 @@ static int Run(int argc, char** argv)
 		return 2;
 	}
 	printf("model: %zu vertices, %zu triangles (%lu ms)\n", mesh.v.size(), mesh.tri.size() / 3, GetTickCount() - t0);
-	const bool scaleOk = ScaleTests() & SilhouetteTests();
+	const bool scaleOk = SilhouetteTests();
 
 	// The plugin as it runs in PureRef mode with Multiview on, Front over
 	// Right, 3D Auto Track on, its log in the out folder.

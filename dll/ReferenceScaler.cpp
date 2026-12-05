@@ -270,7 +270,7 @@ ZFUNC RSAnchorGet(char* text, double, char*, int, char*, int, char**)
 
 // The DLL's build number, so the script can tell when ZBrush still has an
 // older DLL loaded (the overlay keeps it loaded until ZBrush closes).
-static const int kDllBuild = 270;
+static const int kDllBuild = 282;
 
 ZFUNC RSVersion(char*, double, char*, int, char*, int, char**)
 {
@@ -298,8 +298,8 @@ struct OverlayState {
 	// its centre's shift in anchored document pixels, and its turn about its
 	// centre in degrees (clockwise on screen).
 	double imgSX = 1, imgSY = 1, imgX = 0, imgY = 0, imgRot = 0;
-	// The image's zoom over ratio: turning and panning hold the image's size
-	// (MemFollow), while ZBrush's perspective changes its scale. Only for
+	// The image's zoom over ratio: turning holds the image's size
+	// (FollowCamera), while ZBrush's perspective changes its scale. Only for
 	// showing the image; ratio stays ZBrush's, for the silhouettes and depth.
 	double fix = 1;
 	int alpha = 128;
@@ -655,15 +655,22 @@ static void SaveAdjustToView();
 // centre is off it), so they are in reach however far the image is zoomed:
 // the middle square moves, the handle along the image's width scales it
 // across, the one along its height up and down, the one between them both
-// ways at once (Shift keeps the aspect), and the ring turns it (Shift in
+// ways equally (Shift: each way on its own), and the ring turns it (Shift in
 // steps of 15 degrees). Dragging elsewhere on the image moves it, a right
 // drag scales it about its centre, a click off it ends Adjust Image.
 // 0 none, 1 moving, 2 the two-way handle, 3 right drag, 4 width, 5 height,
-// 6 the ring.
+// 6 the ring, 7 and 8 the width and height move arrows.
 static int gAdjustDrag = 0;
 static POINT gAdjustDown;
 static double gAdjustGX = 0, gAdjustGY = 0;  // the handles' centre on the overlay, as the drag began
-static const double kArm = 70, kRing = 105;  // handle and ring distances from it, overlay pixels
+static const double kArm = 105, kRing = 155;  // handle and ring distances from it, overlay pixels
+// The scale handles apply this share of the cursor's own scaling, so a
+// small movement makes a small change (before build 274, with 70 pixel
+// arms and the full scaling, each pixel scaled the image about 1.4%).
+static const double kScaleGain = 0.5;
+// The move arrows past the width and height handles: from kArm + kArrowFrom
+// to the tip at kArm + kArrowTip (inside the ring), grabbed round kArrowMid.
+static const double kArrowFrom = 16, kArrowBase = 25, kArrowTip = 43, kArrowMid = 29;
 
 // The image's adjustment, for Ctrl+Z (and Ctrl+Shift+Z) while Adjust Image is on.
 struct AdjustState {
@@ -765,12 +772,12 @@ static bool AdjustMouse(WPARAM wp, POINT pt)
 		// handles' centre (turned with the image).
 		double hx, hy;
 		Unturn(gx - w * 0.5, gy - h * 0.5, w, h, st.imgRot, mx, my, hx, hy);
-		auto onHandle = [&](double ax, double ay) { return hypot(hx - ax, hy - ay) < 12; };
+		auto onHandle = [&](double ax, double ay) { return hypot(hx - ax, hy - ay) < 16; };
 		const double fromG = hypot(hx, hy);
 		int drag = 0;
 		if (wp == WM_RBUTTONDOWN)
 			drag = inside || fromG < kRing + 10 ? 3 : 0;
-		else if (fabs(hx) < 11 && fabs(hy) < 11)
+		else if (fabs(hx) < 14 && fabs(hy) < 14)
 			drag = 1;
 		else if (onHandle(kArm, 0))
 			drag = 4;
@@ -778,7 +785,11 @@ static bool AdjustMouse(WPARAM wp, POINT pt)
 			drag = 5;
 		else if (onHandle(kArm * 0.7, kArm * 0.7))
 			drag = 2;
-		else if (fabs(fromG - kRing) < 9)
+		else if (onHandle(kArm + kArrowMid, 0))
+			drag = 7;
+		else if (onHandle(0, kArm + kArrowMid))
+			drag = 8;
+		else if (fabs(fromG - kRing) < 11)
 			drag = 6;
 		else if (inside)
 			drag = 1;
@@ -811,19 +822,27 @@ static bool AdjustMouse(WPARAM wp, POINT pt)
 		const double lx0 = dx0 * c + dy0 * s, ly0 = -dx0 * s + dy0 * c;
 		const double lx1 = dx1 * c + dy1 * s, ly1 = -dx1 * s + dy1 * c;
 		const double minSX = 4 / (k * r * bw), minSY = 4 / (k * r * bh);
-		auto ratioOf = [](double now, double was) { return fabs(was) > 2 ? now / was : 1.0; };
+		auto ratioOf = [](double now, double was) { return fabs(was) > 2 ? std::max(0.01, 1 + (now / was - 1) * kScaleGain) : 1.0; };
 		if (gAdjustDrag == 1) {
 			// The drag in anchored document pixels.
 			n.x += (pt.x - gAdjustDown.x) / (k * r);
 			n.y += (pt.y - gAdjustDown.y) / (k * r);
+		} else if (gAdjustDrag == 7 || gAdjustDrag == 8) {
+			// An arrow: the drag along the image's own width (7) or height
+			// (8) axis only, turned with the image.
+			const double ux = gAdjustDrag == 7 ? c : -s, uy = gAdjustDrag == 7 ? s : c;
+			const double along = (pt.x - gAdjustDown.x) * ux + (pt.y - gAdjustDown.y) * uy;
+			n.x += along * ux / (k * r);
+			n.y += along * uy / (k * r);
 		} else if (gAdjustDrag == 2) {
-			double fx = ratioOf(lx1, lx0), fy = ratioOf(ly1, ly0);
-			if (shift)
-				fx = fy = 0.5 * (fx + fy);
+			// Both ways by the same factor: the drag along the handle's
+			// diagonal. Shift scales each way on its own.
+			const double fx = shift ? ratioOf(lx1, lx0) : ratioOf(lx1 + ly1, lx0 + ly0);
+			const double fy = shift ? ratioOf(ly1, ly0) : fx;
 			n.sx = a.sx * fx;
 			n.sy = a.sy * fy;
 		} else if (gAdjustDrag == 3) {
-			const double f = exp(((pt.x - gAdjustDown.x) - (pt.y - gAdjustDown.y)) / 400.0);
+			const double f = exp(((pt.x - gAdjustDown.x) - (pt.y - gAdjustDown.y)) / 800.0);
 			n.sx = a.sx * f;
 			n.sy = a.sy * f;
 		} else if (gAdjustDrag == 4) {
@@ -943,24 +962,47 @@ static void DrawGizmo(const OverlayState& st, int w, int h, std::vector<DrawOp>&
 	GizmoCentre(st, fx, fy, fw, fh, gx, gy);
 	auto at = [&](double lx, double ly, double& x, double& y) { Turn(gx - fw * 0.5, gy - fh * 0.5, fw, fh, st.imgRot, lx, ly, x, y); };
 	double x, y;
-	for (double t = 14; t < kArm - 6; t += 4) {
+	for (double t = 18; t < kArm - 9; t += 4) {
 		at(t, 0, x, y);
 		dot(x, y, 1, orange);
 		at(0, t, x, y);
 		dot(x, y, 1, orange);
 	}
 	at(kArm, 0, x, y);
-	dot(x, y, 6, orange);
+	dot(x, y, 8, orange);
 	at(0, kArm, x, y);
-	dot(x, y, 6, orange);
+	dot(x, y, 8, orange);
 	at(kArm * 0.7, kArm * 0.7, x, y);
-	dot(x, y, 6, light);
-	for (int i = 0; i < 90; ++i) {
-		const double a = i * 2 * kPi / 90;
+	dot(x, y, 8, light);
+	// The move arrows, pointing out along each axis past its scale handle: a
+	// short shaft, then a head filled with dots.
+	for (int axis = 0; axis < 2; ++axis) {
+		auto arrowAt = [&](double along, double side) {
+			if (axis == 0)
+				at(kArm + along, side, x, y);
+			else
+				at(side, kArm + along, x, y);
+			return std::make_pair(x, y);
+		};
+		for (double t = kArrowFrom; t <= kArrowBase; t += 2) {
+			const auto p = arrowAt(t, 0);
+			dot(p.first, p.second, 2, orange);
+		}
+		const double len = kArrowTip - kArrowBase;
+		for (double t = 0; t <= len; t += 1.5) {
+			const double half = 11 * (1 - t / len);
+			for (double sd = -half; sd <= half; sd += 1.5) {
+				const auto p = arrowAt(kArrowBase + t, sd);
+				dot(p.first, p.second, 1, orange);
+			}
+		}
+	}
+	for (int i = 0; i < 130; ++i) {
+		const double a = i * 2 * kPi / 130;
 		dot(gx + kRing * cos(a), gy + kRing * sin(a), 1, light);
 	}
-	FillOp(ops, static_cast<int>(gx) - 8, static_cast<int>(gy) - 8, static_cast<int>(gx) + 9, static_cast<int>(gy) + 9, orange);
-	FillOp(ops, static_cast<int>(gx) - 5, static_cast<int>(gy) - 5, static_cast<int>(gx) + 6, static_cast<int>(gy) + 6, 0xFF202020u);
+	FillOp(ops, static_cast<int>(gx) - 11, static_cast<int>(gy) - 11, static_cast<int>(gx) + 12, static_cast<int>(gy) + 12, orange);
+	FillOp(ops, static_cast<int>(gx) - 7, static_cast<int>(gy) - 7, static_cast<int>(gx) + 8, static_cast<int>(gy) + 8, 0xFF202020u);
 }
 
 // Display: Classic shows the reference behind the model. PureRef shows it in
@@ -1375,39 +1417,14 @@ static bool Turning()
 	return gTurning;
 }
 
-// The image's size held through a turn or pan (hold), against ZBrush's
-// zoom moving r: within 5% of the zoom the hold began at, the size stays
-// (fix makes up the difference, ZBrush's jitter); past it, or ending over
-// 0.5% from it, it is a real zoom and the image follows it from where the
-// hold began. Builds 192-201 made
-// up every change during a pan, and ZBrush's Alt + right drag zoom reads as
-// a pan for its first frames (and pans and zooms in one drag): each zoom
-// left the image a little behind, and a few zooms in and out shrank it to a
-// twelfth of the model's size.
-struct ScaleHold {
-	bool on = false;
-	double r0 = 0, fix0 = 1;
-};
-static ScaleHold gImageScaleHold;
-
-static void HoldScale(ScaleHold& h, bool hold, double rOld, double r, double& fix)
-{
-	if (!hold || rOld <= 0 || r <= 0) {
-		// Ended away from the zoom it began at (by over 0.5%: a pan's jitter
-		// comes back): a small zoom within the drag, followed too; else the
-		// size it began with, at the zoom it ends at.
-		if (h.on && r > 0)
-			fix = fabs(r / h.r0 - 1) > 0.005 ? h.fix0 : h.fix0 * h.r0 / r;
-		h.on = false;
-		return;
-	}
-	if (!h.on) {
-		h.on = true;
-		h.r0 = rOld;
-		h.fix0 = fix;
-	}
-	fix = fabs(r / h.r0 - 1) < 0.05 ? std::max(0.01, std::min(100.0, h.fix0 * h.r0 / r)) : h.fix0;
-}
+// The image's size follows ZBrush's zoom exactly: r is ZBrush's own camera
+// scale, read from its memory for the frame being put on screen, so a pan or
+// turn that leaves it alone leaves the image alone, and a zoom changes both
+// by the same amount on the same frame. fix stays as it is (it carries a
+// placement's size from before a view was lined up, AdjustNow bakes it in).
+// Builds up to 278 still held the size through drags, a guard from when the
+// zoom was read through ZScript: a zoom drag froze the image, then jumped it
+// to catch up, and the image shook as you zoomed.
 
 
 // ---------------------------------------------------------------------------
@@ -1679,7 +1696,6 @@ static void ActivateView(int slot)
 	gOverlay.imgRot = v.imgRot;
 	gOverlay.offX = gOverlay.offY = 0;
 	gOverlay.fix = 1;
-	gImageScaleHold = {};
 	QueueViewJob(v.mask.empty() ? 1 : 2, slot);
 	ViewLog(v.mask.empty() ? "activate (record)" : "activate (match)", slot);
 }
@@ -1709,7 +1725,7 @@ static void SaveAdjustToView()
 			for(auto& a:gAdjustRedo) a=CanonicalAdjustment(frame,a);
 		}
 		gOverlay.offX=gOverlay.offY=0; gOverlay.fix=1;
-		gImageScaleHold={}; gRedrawPending=true;
+		gRedrawPending=true;
 		if(FILE* f=_wfopen((DataFolder()+L"nav_log.txt").c_str(),L"ab")) {
 			fprintf(f,"%lu image placement rebased to view %d: temporary offset %.3f %.3f scale %.6f; saved width %.6f height %.6f x %.3f y %.3f turn %.3f\n",
 				GetTickCount(),gActiveView,frame.offX,frame.offY,frame.fix,gOverlay.imgSX,gOverlay.imgSY,gOverlay.imgX,gOverlay.imgY,gOverlay.imgRot);
@@ -1738,7 +1754,6 @@ static void BlankView()
 	gOverlay.imgX = gOverlay.imgY = gOverlay.imgRot = 0;
 	gOverlay.offX = gOverlay.offY = 0;
 	gOverlay.fix = 1;
-	gImageScaleHold = {};
 	gRedrawPending = true;
 	ViewLog("snapped to a view without an image: cleared", -2);
 }
@@ -4478,12 +4493,13 @@ static bool CanvasAt(POINT screen)
 // overlay shows (lock held; the test suite calls it directly). Turning
 // (the rotation changing, or changed under 250 ms ago with a button down) and
 // panning must not move or scale the reference: what the position changes by
-// in a turn goes into the offset, and the image keeps its size through turns
-// and pans (OverlayState::fix, HoldScale); zooms scale it.
+// in a turn goes into the offset, and the image keeps its size through a turn
+// (OverlayState::fix makes up what Persp changes ZBrush's scale by). Pans and
+// zooms follow ZBrush's camera exactly, on the frame they happen.
 static void FollowCamera(const double pos[3], const double sc[3], const double m[9], bool buttons, DWORD now)
 {
 	static double last[9];
-	static bool have = false, panning = false;
+	static bool have = false;
 	static DWORD turnedAt = 0;
 	bool step = false;
 	for (int k = 0; k < 9; ++k)
@@ -4500,9 +4516,8 @@ static void FollowCamera(const double pos[3], const double sc[3], const double m
 	const double r = sc[0] / gAnchorScale, px = pos[0], py = pos[1];
 	if (!(r > 0 && r < 1e5 && fabs(px) < 1e6 && fabs(py) < 1e6))
 		return;
-	panning = buttons && !rotating && (panning || px != st.px || py != st.py);
-	HoldScale(gImageScaleHold, rotating || panning, st.ratio, r, st.fix);
 	if (rotating && st.ratio > 0) {
+		st.fix = std::max(0.01, std::min(100.0, st.fix * st.ratio / r));
 		st.offX += (px - st.px) / (r * st.fix);
 		st.offY += (py - st.py) / (r * st.fix);
 	}
@@ -4524,8 +4539,11 @@ static void NativeFollow()
 // What one blit needs from ZBrush, read once for it.
 struct NativeFrame {
 	zbn::ViewMap vm;
-	zbn::Img shaded, depth;
+	zbn::Img shaded, depth;      // the composite: the frame being drawn
 	float empty = 0;
+	bool layer = false;          // the finished frame's planes, read and the composite's size
+	zbn::Img lshaded, ldepth;
+	float lempty = 0;
 	int ox = 0, oy = 0;          // the document's (0, 0), window pixels
 	int ow = 0, oh = 0;          // the overlay (the document at the zoom)
 	int cx0 = 0, cy0 = 0, cx1 = 0, cy1 = 0;  // the canvas showing it, window pixels
@@ -4541,7 +4559,12 @@ static bool NativeFrameNow(NativeFrame& f)
 	if (f.shaded.w != f.depth.w || f.shaded.h != f.depth.h || fabs(f.shaded.w - f.vm.docW) > 0.5 || fabs(f.shaded.h - f.vm.docH) > 0.5)
 		return false;
 	f.empty = zbn::EmptyIn(f.depth);
-	f.ox = static_cast<int>(floor(f.vm.ox + 0.5));
+	f.layer = zbn::LayerPlane(280, f.lshaded) && zbn::LayerPlane(272, f.ldepth) && f.lshaded.w == f.shaded.w && f.lshaded.h == f.shaded.h &&
+		f.ldepth.w == f.shaded.w && f.ldepth.h == f.shaded.h && f.lshaded.bpp == 32 && f.ldepth.bpp == 32 &&
+		f.lshaded.px != f.shaded.px;
+	if (f.layer)
+		f.lempty = zbn::EmptyIn(f.ldepth);
+	f.ox =static_cast<int>(floor(f.vm.ox + 0.5));
 	f.oy = static_cast<int>(floor(f.vm.oy + 0.5));
 	f.ow = static_cast<int>(f.vm.docW * f.vm.zoom + 0.5);
 	f.oh = static_cast<int>(f.vm.docH * f.vm.zoom + 0.5);
@@ -4643,8 +4666,40 @@ static bool IsThumbnail(const NativeFrame& f, int x, int y, uint32_t w)
 	return false;
 }
 
+// The camera moved (zoom, pan or turn) within the last kSettleMs. ZBrush
+// redraws the canvas part by part as the camera moves, so the window image
+// and the shaded plane it is compared with can be a frame apart: model
+// pixels near the silhouette then fail the match and would show through
+// the PureRef panel as if ZBrush had drawn them over the canvas. Called by
+// the painting thread and the worker.
+static bool CameraMoving()
+{
+	static const ULONGLONG kSettleMs = 500;
+	static SRWLOCK lock = SRWLOCK_INIT;
+	static double last[15] = {};
+	static ULONGLONG moved = 0;
+	double pos[3], sc[3], rot[9];
+	if (!zbn::Camera(pos, sc, rot))
+		return false;
+	double now[15];
+	memcpy(now, pos, sizeof pos);
+	memcpy(now + 3, sc, sizeof sc);
+	memcpy(now + 6, rot, sizeof rot);
+	const ULONGLONG t = GetTickCount64();
+	AcquireSRWLockExclusive(&lock);
+	if (memcmp(now, last, sizeof now)) {
+		memcpy(last, now, sizeof now);
+		moved = t;
+	}
+	const bool moving = t - moved < kSettleMs;
+	ReleaseSRWLockExclusive(&lock);
+	return moving;
+}
+
 // The cursor over the PureRef panel (the panel then fades to 40%), for an
-// overlay of ow x oh window pixels.
+// overlay of ow x oh window pixels. Not while the camera moves: a zoom or
+// pan that passes the cursor over the panel leaves it solid, and it fades
+// once the camera has settled with the cursor still over it.
 static bool PanelHover(int ow, int oh, const OverlayState& st)
 {
 	if (gMode != 1 || ow <= 0 || oh <= 0)
@@ -4654,7 +4709,7 @@ static bool PanelHover(int ow, int oh, const OverlayState& st)
 	POINT cur;
 	GetCursorPos(&cur);
 	const double cxo = cur.x - st.screenX, cyo = cur.y - st.screenY;
-	return cxo >= px && cxo < px + pw && cyo >= py && cyo < py + ph;
+	return cxo >= px && cxo < px + pw && cyo >= py && cyo < py + ph && !CameraMoving();
 }
 
 static void ProjectLog(const char* what, const std::wstring& path);
@@ -4739,6 +4794,39 @@ static void ComposeRows(const unsigned char* src, int srcStride, int wx0, int wy
 	int bx0, by0, bx1, by1;
 	WidgetBox(f, bx0, by0, bx1, by1);
 	const bool coverWidgets = gMode == 1 && !hover && WidgetsAlone(f);
+	// While the camera moves, the panel covers everything in its rectangle
+	// (a menu can't be opened mid-drag): the mismatches then are the model.
+	const bool camMoving = CameraMoving();
+	const bool moving = gMode == 1 && !hover && camMoving;
+	// Where each canvas pixel on screen came from (logged while the camera
+	// moves): the finished frame, the frame being drawn, or neither.
+	volatile LONG fromLayer = 0, fromComposite = 0, fromNeither = 0;
+	// Is window pixel w the shaded plane p's pixel at (dx, dy) (exactly, or
+	// scaled: ZBrush's own resampling may round a pixel to its neighbour, or
+	// average a few, so near any of the shaded pixels round it). What ZBrush
+	// draws over the canvas is far from all of them.
+	auto shows = [&](const zbn::Img& p, int dx, int dy, uint32_t w) {
+		if (((w ^ p.Row32(dy)[dx]) & 0xFFFFFFu) == 0)
+			return true;
+		for (int ny = -1; !exact && ny <= 1; ++ny) {
+			const int sy = dy + ny;
+			if (sy < 0 || sy >= p.h)
+				continue;
+			const uint32_t* shr = p.Row32(sy);
+			for (int nx = -1; nx <= 1; ++nx) {
+				const int sx = dx + nx;
+				if (sx < 0 || sx >= p.w)
+					continue;
+				const uint32_t cn = shr[sx];
+				int most = 0;
+				for (int k = 0; k < 24; k += 8)
+					most = std::max(most, abs(static_cast<int>(w >> k & 255) - static_cast<int>(cn >> k & 255)));
+				if (most <= (loose ? 40 : 12))
+					return true;
+			}
+		}
+		return false;
+	};
 	std::vector<int> dxOf(std::max(0, x1 - x0));
 	for (int x = x0; x < x1; ++x)
 		dxOf[x - x0] = std::min(f.shaded.w - 1, std::max(0, static_cast<int>(floor((x + 0.5 - f.vm.ox) * inv))));
@@ -4751,38 +4839,37 @@ static void ComposeRows(const unsigned char* src, int srcStride, int wx0, int wy
 		if (y < y0 || y >= y1)
 			continue;
 		const int dy = std::min(f.shaded.h - 1, std::max(0, static_cast<int>(floor((y + 0.5 - f.vm.oy) * inv))));
-		const uint32_t* sh = f.shaded.Row32(dy);
 		const float* z = f.depth.Row(dy);
+		const float* lz = f.layer ? f.ldepth.Row(dy) : nullptr;
 		const int yo = y - f.oy;
 		const uint32_t* refRow = ref + static_cast<size_t>(yo) * f.ow;
 		unsigned char* key = &gKeyLive[static_cast<size_t>(yo) * f.ow];
 		const bool panelRow = gMode == 1 && yo >= py && yo < py + ph;
+		LONG nLayer = 0, nComposite = 0, nNeither = 0;
 		for (int x = x0; x < x1; ++x) {
 			const int dx = dxOf[x - x0];
-			const uint32_t w = s[x - wx0], c = sh[dx];
-			bool canvas = ((w ^ c) & 0xFFFFFFu) == 0;
-			// Scaled (zoom not 1): ZBrush's own resampling may round a pixel
-			// to its neighbour, or average a few: near any of the shaded
-			// pixels round the one it maps to is the canvas. What ZBrush
-			// draws over the canvas is far from all of them.
-			for (int ny = -1; !canvas && !exact && ny <= 1; ++ny) {
-				const int sy = dy + ny;
-				if (sy < 0 || sy >= f.shaded.h)
-					continue;
-				const uint32_t* shr = f.shaded.Row32(sy);
-				for (int nx = -1; !canvas && nx <= 1; ++nx) {
-					const int sx = dx + nx;
-					if (sx < 0 || sx >= f.shaded.w)
-						continue;
-					const uint32_t cn = shr[sx];
-					int most = 0;
-					for (int k = 0; k < 24; k += 8)
-						most = std::max(most, abs(static_cast<int>(w >> k & 255) - static_cast<int>(cn >> k & 255)));
-					canvas = most <= (loose ? 40 : 12);
-				}
+			const uint32_t w = s[x - wx0];
+			// ZBrush draws a frame into its composite part by part, and puts
+			// the finished frame into the layer's planes: while the camera
+			// moves, the screen can show the last finished frame while the
+			// composite is half drawn (its colour and depth even a part
+			// apart). So each pixel is keyed from the frame it actually came
+			// from: the finished frame's colour and depth first, else the
+			// composite's; neither, ZBrush drew it over the canvas. When
+			// ZBrush is idle the two are the same frame. Builds 280 and 281
+			// guessed from the pixel's colour instead, and still flickered.
+			int kindOf = 128;
+			if (f.layer && shows(f.lshaded, dx, dy, w)) {
+				kindOf = lz[dx] >= f.lempty ? 255 : 0;
+				++nLayer;
+			} else if (shows(f.shaded, dx, dy, w)) {
+				kindOf = z[dx] >= f.empty ? 255 : 0;
+				++nComposite;
+			} else {
+				++nNeither;
 			}
 			const int xo = x - f.ox;
-			const unsigned char kind = !canvas ? 128 : z[dx] >= f.empty ? 255 : 0;
+			const unsigned char kind = static_cast<unsigned char>(kindOf);
 			key[xo] = kind;
 			// What ZBrush draws over the canvas stays on top of the panel
 			// (submenus, the cursor), except its Thumbnail View, which the
@@ -4791,7 +4878,7 @@ static void ComposeRows(const unsigned char* src, int srcStride, int wx0, int wy
 			// the head and axis gizmo, while the cursor is off the panel and
 			// no menu is open over them.
 			const bool inPanel = gMode == 1 && panelRow && xo >= px && xo < px + pw;
-			if (kind == 128 && !(inPanel && ((coverWidgets && x >= bx0 && x < bx1 && y >= by0 && y < by1) ||
+			if (kind == 128 && !(inPanel && (moving || (coverWidgets && x >= bx0 && x < bx1 && y >= by0 && y < by1) ||
 				(x >= f.tx0 && x < f.tx1 && y >= f.ty0 && y < f.ty1 && IsThumbnail(f, x, y, w)))))
 				continue;
 			uint32_t& out = d[x - wx0];
@@ -4825,8 +4912,29 @@ static void ComposeRows(const unsigned char* src, int srcStride, int wx0, int wy
 			if (giz)
 				out = Over(giz[static_cast<size_t>(yo) * f.ow + xo], out);
 		}
+		InterlockedAdd(&fromLayer, nLayer);
+		InterlockedAdd(&fromComposite, nComposite);
+		InterlockedAdd(&fromNeither, nNeither);
 	}
 	});
+	// While the camera moves, once a second: where the canvas pixels on screen
+	// came from, and whether the frames differed (the case keyed per frame).
+	static ULONGLONG loggedAt = 0;
+	static LONG sumLayer = 0, sumComposite = 0, sumNeither = 0;
+	if (camMoving) {
+		sumLayer += fromLayer;
+		sumComposite += fromComposite;
+		sumNeither += fromNeither;
+		const ULONGLONG t = GetTickCount64();
+		if (t - loggedAt >= 1000) {
+			loggedAt = t;
+			char line[200];
+			sprintf_s(line, "moving: canvas pixels from the finished frame %ld, the frame being drawn %ld, neither %ld (layer planes %s)",
+				sumLayer, sumComposite, sumNeither, f.layer ? "read" : "not read");
+			ProjectLog(line, L"");
+			sumLayer = sumComposite = sumNeither = 0;
+		}
+	}
 	// Thin things ZBrush draws over the canvas (its document frame lines, a
 	// pixel or two wide) go behind the panel too, while the cursor is off it.
 	// A menu is a solid block of them, long both ways, and stays on top. Done
@@ -4987,6 +5095,9 @@ static LRESULT CALLBACK WorkerProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
 {
 	switch (msg) {
 	case WM_RS_AUTOFIT:
+		// The key as the latest blit left it (the script may have just
+		// framed the model), not as the worker last copied it.
+		CopyKeyShare();
 		try { return AutoFitOnOverlay(); } catch (...) { return -8; }
 	case WM_RS_REDRAW:
 		EnterCriticalSection(&gOverlayLock);
@@ -5055,6 +5166,14 @@ static DWORD WINAPI WorkerThread(LPVOID ready)
 				hoverDrawn = hover;
 				InvalidateCanvas();
 			}
+			// The camera settled: the whole canvas is put on screen once more,
+			// composited from ZBrush's finished frame (PureRef's panel stops
+			// covering everything in its rectangle).
+			static bool movingDrawn = false;
+			const bool moving = CameraMoving();
+			if (movingDrawn && !moving)
+				InvalidateCanvas();
+			movingDrawn = moving;
 			CopyKeyShare();
 			EnterCriticalSection(&gTrackLock);
 			RotFollow();
@@ -5116,12 +5235,12 @@ static bool EnsureOverlay()
 	if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
 		const zbn::State& s = zbn::S();
 		fprintf(f, "%lu native: %s; ZBrush %s, code %p-%p (%lu functions), document global %p, window image global %p, projection %p, thumbnail globals %p %p, "
-			"menu bar %p layout %p, offsets view %#x camera %#x %#x, blit slots replaced %d, ZBrush window %p, %lu ms;%s\n",
+			"menu bar %p layout %p, offsets view %#x camera %#x %#x rotation %#x, blit slots replaced %d, ZBrush window %p, %lu ms;%s\n",
 			GetTickCount(), gNativeOk ? "ready" : found ? "found, but the blit or window is missing" : s.why.c_str(), s.version.c_str(),
 			reinterpret_cast<void*>(s.codeLo), reinterpret_cast<void*>(s.codeHi), s.fnCount,
 			reinterpret_cast<void*>(s.docGlobal), reinterpret_cast<void*>(s.winGlobal), reinterpret_cast<void*>(s.projGlobal),
 			reinterpret_cast<void*>(s.uiGlobal), reinterpret_cast<void*>(s.thumbOffGlobal), reinterpret_cast<void*>(s.menuBarGlobal),
-			reinterpret_cast<void*>(s.layoutFn), s.oDocView, s.oCamPos, s.oCamScale, gBlitSlots, reinterpret_cast<void*>(gZBrushWnd), GetTickCount() - t0,
+			reinterpret_cast<void*>(s.layoutFn), s.oDocView, s.oCamPos, s.oCamScale, s.CamRot(), gBlitSlots, reinterpret_cast<void*>(gZBrushWnd), GetTickCount() - t0,
 			s.notes.empty() ? " everything found" : s.notes.c_str());
 		fclose(f);
 	}
@@ -5222,7 +5341,6 @@ ZFUNC RSOverlayResetOffset(char*, double, char*, int, char*, int, char**)
 	const bool had = gOverlay.offX != 0 || gOverlay.offY != 0;
 	gOverlay.offX = gOverlay.offY = 0;
 	gOverlay.fix = 1;
-	gImageScaleHold = {};
 	LeaveCriticalSection(&gOverlayLock);
 	return had ? 1 : 0;
 }
@@ -5495,7 +5613,14 @@ static int AutoFitOnOverlay()
 	// Validated depth retains the model beneath a palette; captured colour
 	// there is the palette itself and cannot supply the fitting silhouette.
 	SampleSilhouette(st, st.offX, st.offY, grid, sampled, true);
+	// The model as the canvas shows it now, before off-screen cells are
+	// borrowed from the saved outline: most of it must be on screen. Build
+	// 277, zoomed in close (the framing had not applied): 33379 cells
+	// borrowed, and the features, seeing a sliver, found a meaningless
+	// "perfect" match (gain .95, no rival) turned 98 degrees, and applied it.
+	const size_t seenModel=std::count(sampled.begin(),sampled.end(),2);
 	const size_t completed=CompleteFitSilhouette(grid,gViews[slot],sampled);
+	const size_t wholeModel=std::count(sampled.begin(),sampled.end(),2);
 	auto_fit::Shape model;
 	model.w = grid.gw; model.h = grid.gh; model.mask.resize(sampled.size());
 	int boundary = 0, unseen = 0;
@@ -5513,7 +5638,11 @@ static int AutoFitOnOverlay()
 			GetTickCount(),boundary,unseen,completed,slot);
 		fclose(f);
 	}
-	if (boundary < 30) return -5;
+	if (FILE* f=_wfopen((DataFolder()+L"nav_log.txt").c_str(),L"ab")) {
+		fprintf(f,"%lu auto fit model on screen: %zu of %zu cells\n",GetTickCount(),seenModel,wholeModel);
+		fclose(f);
+	}
+	if (boundary < 30 || seenModel < wholeModel/2) return -5;
 	auto_fit::Clean(model.mask,model.w,model.h);
 	if (!auto_fit::Prepare(model)) return -5;
 	// Downsample before reading pixels, so very large photos don't allocate
@@ -5626,6 +5755,12 @@ static int AutoFitOnOverlay()
 		// DeathClaw Front blockout, every basin weak, a 25-degree pose at gain
 		// .20 vs .185 for a 42-degree one (1.09x) and passing "reliable", so
 		// applied badly wrong (the owner had to delete and re-add the view).
+		// Build 275, a creature Front photo over a mannequin blockout zoomed
+		// in past the canvas edge: gain .27 vs .195 (1.37x) passed the old
+		// 1.3x and applied badly wrong (width 2.18, turned 9 degrees), where
+		// the whole model on screen had found nothing distinct and the
+		// partial-model search placed it well. Distinct now needs 1.45x and
+		// a gain of at least .32.
 		double rival=0;
 		const double extent=registered.scale*hypot(double(photoFeatures.w),double(photoFeatures.h));
 		for(const auto& b:refinement.basins) {
@@ -5633,7 +5768,7 @@ static int AutoFitOnOverlay()
 				fabs(log(b.fit.scale/registered.scale))>.2 || hypot(b.fit.x-registered.x,b.fit.y-registered.y)>.1*extent;
 			if(away) rival=std::max(rival,b.evidence.gain);
 		}
-		const bool distinct=evidence.gain>=1.3*rival;
+		const bool distinct=evidence.gain>=1.45*rival && evidence.gain>=.32;
 		featureJudged=evidence.reliable;
 		for(const auto& b:refinement.basins) featureJudged=featureJudged || b.evidence.reliable;
 		featureFit=std::isfinite(registered.error) && (geometry.reliable || (evidence.reliable && distinct));
@@ -5765,9 +5900,70 @@ static int AutoFitOnOverlay()
 	return 1;
 }
 
-ZFUNC RSAutoFit(char*, double, char*, int, char*, int, char**)
+// After the script set the camera to frame the model (TransformSet to the
+// view's anchor), on ZBrush's thread: has ZBrush repaint the canvas until
+// what Auto Fit reads is of that view. That is ZBrush's camera at the target
+// (want: scale, x, y; build 277 pressed Transform:Fit, which a script's press
+// did not apply before the fit, so it fitted the close-up while this check,
+// comparing only Jef's camera with ZBrush's, passed), a canvas blit since
+// (the camera, gOverlay, and the key are taken at each blit), gOverlay at it, and
+// the screen matching ZBrush's render (few pixels in the viewport the key
+// calls neither model nor background, as a stale screen would make most of
+// them), twice in a row. 1 when settled, 0 after 3 s.
+static int SettleFramedView(const double want[3])
+{
+	const DWORD t0 = GetTickCount();
+	int good = 0, tries = 0;
+	double share = 1;
+	while (GetTickCount() - t0 < 3000) {
+		const LONG composed = gComposed;
+		InvalidateCanvas();
+		if (gZBrushWnd)
+			UpdateWindow(gZBrushWnd);
+		++tries;
+		double pos[3], sc[3], m[9];
+		bool camera = false, there = false;
+		if (zbn::Camera(pos, sc, m) && gAnchorScale > 0) {
+			there = fabs(sc[0] - want[0]) <= 1e-4 * std::max(1.0, fabs(want[0])) && fabs(pos[0] - want[1]) <= .05 && fabs(pos[1] - want[2]) <= .05;
+			EnterCriticalSection(&gOverlayLock);
+			camera = fabs(gOverlay.ratio - sc[0] / gAnchorScale) <= 1e-9 * std::max(1.0, gOverlay.ratio) &&
+				gOverlay.px == pos[0] && gOverlay.py == pos[1];
+			LeaveCriticalSection(&gOverlayLock);
+		}
+		size_t neither = 0, all = 0;
+		AcquireSRWLockShared(&gKeyLock);
+		if (gKeyLiveW > 0 && gKeyLiveH > 0) {
+			int vx0, vy0, vx1, vy1;
+			ViewportRect(gKeyLiveW, gKeyLiveH, vx0, vy0, vx1, vy1);
+			for (int y = vy0; y < vy1; y += 2)
+				for (int x = vx0; x < vx1; x += 2) {
+					neither += gKeyLive[static_cast<size_t>(y) * gKeyLiveW + x] == 128;
+					++all;
+				}
+		}
+		ReleaseSRWLockShared(&gKeyLock);
+		share = all ? static_cast<double>(neither) / all : 1;
+		const bool ok = there && gComposed != composed && camera && share < 0.2;
+		good = ok ? good + 1 : 0;
+		if (good >= 2)
+			break;
+		Sleep(40);
+	}
+	if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
+		fprintf(f, "%lu auto fit framing: %s after %lu ms, %d repaints, %.1f%% of the viewport neither model nor background\n",
+			GetTickCount(), good >= 2 ? "settled" : "did not settle", GetTickCount() - t0, tries, 100 * share);
+		fclose(f);
+	}
+	return good >= 2 ? 1 : 0;
+}
+
+// text: "framed scale x y" when the script has set the camera to that view
+// for the fit (the canvas is settled there first; -10 if it never gets there).
+ZFUNC RSAutoFit(char* text, double, char*, int, char*, int, char**)
 {
 	if (!gOverlayWnd) return -1;
+	double want[3];
+	if (text && sscanf(text, "framed %lf %lf %lf", &want[0], &want[1], &want[2]) == 3 && !SettleFramedView(want)) return -10;
 	return static_cast<float>(SendMessageW(gOverlayWnd,WM_RS_AUTOFIT,0,0));
 }
 
@@ -5922,7 +6118,8 @@ ZFUNC RSViewTick(char* text, double, char*, int, char*, int, char**)
 }
 
 // "peek" reports the current slot and "go" activates it using the tracked
-// camera. "go rx ry rz" can use TransformGet if camera tracking is unavailable.
+// camera. "slot" reports the view snapped to now, whether or not it has an
+// image (-1: not snapped to one; -3: ZBrush's camera can't be read). "go rx ry rz" can use TransformGet if camera tracking is unavailable.
 ZFUNC RSViewNow(char* text, double, char*, int, char*, int, char**)
 {
 	char mode[16] = {};
@@ -5942,6 +6139,12 @@ ZFUNC RSViewNow(char* text, double, char*, int, char*, int, char**)
 		gViewAway = true;
 		result = ViewTickCodes(codes);
 		RotSettleHere();
+	} else if (strcmp(mode, "slot") == 0) {
+		// The view (0-5) the camera is snapped to, image or not; -1 if none.
+		result = -1;
+		for (int i = 0; i < kDefaultView; ++i)
+			if (AtView(codes, i))
+				result = i;
 	} else {
 		LoadViews();
 		result = -1;
@@ -7348,4 +7551,453 @@ ZFUNC RSInstall(char*, double, char*, int, char*, int, char**)
 	ProjectLog(update ? "installed (an update) into" : "installed into", plugs);
 	done = update ? 2 : 1;
 	return static_cast<float>(done);
+}
+
+
+// ---------------------------------------------------------------------------
+// About + Hotkeys: a modal window over ZBrush with the running build and a
+// table of Jef's hotkeys. Clicking a hotkey asks for the new keys in a popup:
+// Enter sets them, Esc cancels, Backspace sets none. The script passes the
+// current codes ("show build c0 .. c8", ZBrush's codes: the key's lower-case
+// character + 256 Shift + 512 Ctrl + 1024 Alt) and applies the result with
+// ISetHotkey ("get i"). Set ones are kept in hotkeys.txt ("saved i", -1 when
+// there is none), which the script applies at every start.
+// ---------------------------------------------------------------------------
+extern "C" IMAGE_DOS_HEADER __ImageBase;
+
+static const int kHotkeyCount = 9;
+static const wchar_t* const kHotkeyNames[kHotkeyCount] = {
+	L"Overlay", L"Overlay Off", L"Classic Mode", L"PureRef Mode", L"Swap Side",
+	L"Move + Scale Gizmo", L"Auto Fit to Model", L"Multiview", L"Add to Current"};
+static const int kHotkeyDefaults[kHotkeyCount] = {1647, 1903, 1635, 1648, 1651, 1633, 1638, 1645, 1644};
+
+static struct HotkeyDlg {
+	int code[kHotkeyCount] = {};
+	int start[kHotkeyCount] = {};
+	int scriptBuild = 0;
+	int capture = -1;      // the row being set, or -1
+	int pending = -1;      // the code chosen in the popup (0 = none), -1 none yet
+	int hover = -1;        // row under the mouse; 100 Defaults, 101 Close
+	bool done = false;
+	std::wstring note, error;
+	double s = 1;          // DPI scale
+	HFONT font = nullptr, bold = nullptr, big = nullptr, small = nullptr;
+} gHk;
+
+static std::wstring HotkeyText(int code)
+{
+	if (code <= 0)
+		return L"None";
+	std::wstring t;
+	if (code & 512)
+		t += L"Ctrl+";
+	if (code & 1024)
+		t += L"Alt+";
+	if (code & 256)
+		t += L"Shift+";
+	const wchar_t c = static_cast<wchar_t>(code & 255);
+	t += static_cast<wchar_t>(c >= L'a' && c <= L'z' ? c - 32 : c);
+	return t;
+}
+
+static int HotkeyMods()
+{
+	return (GetKeyState(VK_SHIFT) < 0 ? 256 : 0) | (GetKeyState(VK_CONTROL) < 0 ? 512 : 0) | (GetKeyState(VK_MENU) < 0 ? 1024 : 0);
+}
+
+// The character ZBrush codes a key by: letters lower case, digits, and the
+// unshifted symbol keys. 0 for keys ZBrush has no character for.
+static int HotkeyChar(UINT vk)
+{
+	if (vk >= 'A' && vk <= 'Z')
+		return static_cast<int>(vk - 'A' + 'a');
+	if (vk >= '0' && vk <= '9')
+		return static_cast<int>(vk);
+	const UINT c = MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR) & 0x7FFF;
+	return c > 32 && c < 127 && !(c >= 'A' && c <= 'Z') ? static_cast<int>(c) : 0;
+}
+
+static std::wstring HotkeyFile() { return DataFolder() + L"hotkeys.txt"; }
+
+static bool HotkeyLoad(int out[kHotkeyCount])
+{
+	FILE* f = _wfopen(HotkeyFile().c_str(), L"r");
+	if (!f)
+		return false;
+	bool ok = true;
+	for (int i = 0; i < kHotkeyCount && ok; ++i)
+		ok = fscanf(f, "%d", &out[i]) == 1;
+	fclose(f);
+	return ok;
+}
+
+static void HotkeySave()
+{
+	if (FILE* f = _wfopen(HotkeyFile().c_str(), L"w")) {
+		for (int i = 0; i < kHotkeyCount; ++i)
+			fprintf(f, "%d%s", gHk.code[i], i + 1 < kHotkeyCount ? " " : "\n");
+		fclose(f);
+	}
+}
+
+// Layout, in logical pixels (times gHk.s).
+static const int kHkW = 470, kHkRow0 = 112, kHkRowH = 32, kHkKeyX = 270, kHkKeyW = 180;
+static int HkBottom() { return kHkRow0 + kHotkeyCount * kHkRowH + 16; }
+static int HkHeight() { return HkBottom() + 90; }
+static RECT HkRect(int x, int y, int w, int h)
+{
+	const double s = gHk.s;
+	return {static_cast<LONG>(x * s), static_cast<LONG>(y * s), static_cast<LONG>((x + w) * s), static_cast<LONG>((y + h) * s)};
+}
+static RECT HkKeyRect(int row) { return HkRect(kHkKeyX, kHkRow0 + row * kHkRowH + 3, kHkKeyW, kHkRowH - 6); }
+static RECT HkDefaultsRect() { return HkRect(20, HkBottom() + 42, 120, 30); }
+static RECT HkCloseRect() { return HkRect(kHkW - 140, HkBottom() + 42, 120, 30); }
+static RECT HkPopupRect() { return HkRect(kHkW / 2 - 190, kHkRow0 + 20, 380, 150); }
+
+static void HkFill(HDC dc, const RECT& r, COLORREF c)
+{
+	HBRUSH b = CreateSolidBrush(c);
+	FillRect(dc, &r, b);
+	DeleteObject(b);
+}
+static void HkFrame(HDC dc, const RECT& r, COLORREF c)
+{
+	HBRUSH b = CreateSolidBrush(c);
+	FrameRect(dc, &r, b);
+	DeleteObject(b);
+}
+static void HkText(HDC dc, const std::wstring& t, RECT r, HFONT f, COLORREF c, UINT fmt)
+{
+	SelectObject(dc, f);
+	SetTextColor(dc, c);
+	DrawTextW(dc, t.c_str(), static_cast<int>(t.size()), &r, fmt | DT_NOPREFIX);
+}
+
+static void HkPaint(HWND w, HDC out)
+{
+	RECT cr;
+	GetClientRect(w, &cr);
+	HDC dc = CreateCompatibleDC(out);
+	HBITMAP bmp = CreateCompatibleBitmap(out, cr.right, cr.bottom);
+	HGDIOBJ oldBmp = SelectObject(dc, bmp);
+	SetBkMode(dc, TRANSPARENT);
+	const COLORREF bg = RGB(38, 38, 38), panel = RGB(48, 48, 48), text = RGB(222, 222, 222), dim = RGB(150, 150, 150),
+		orange = RGB(236, 142, 36), keyBg = RGB(26, 26, 26), red = RGB(235, 90, 80);
+	HkFill(dc, cr, bg);
+	const UINT left = DT_LEFT | DT_VCENTER | DT_SINGLELINE, centre = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
+
+	HkText(dc, L"Jef", HkRect(20, 14, 60, 32), gHk.big, orange, left);
+	HkText(dc, L"build " + std::to_wstring(gHk.scriptBuild), HkRect(66, 14, 200, 32), gHk.bold, text, left);
+	std::wstring dll = L"Helper DLL build " + std::to_wstring(kDllBuild);
+	if (gHk.scriptBuild != kDllBuild)
+		dll += L" (the plugin needs " + std::to_wstring(gHk.scriptBuild) + L": restart ZBrush)";
+	HkText(dc, dll, HkRect(20, 46, kHkW - 40, 18), gHk.small, gHk.scriptBuild != kDllBuild ? red : dim, left);
+	HkText(dc, DllFolder(), HkRect(20, 64, kHkW - 40, 18), gHk.small, dim, left | DT_PATH_ELLIPSIS);
+
+	HkFill(dc, HkRect(20, 90, kHkW - 40, 1), panel);
+	HkText(dc, L"Hotkeys", HkRect(20, 92, 200, 20), gHk.bold, text, left);
+	HkText(dc, L"Click one to change it", HkRect(kHkW - 220, 92, 200, 20), gHk.small, dim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+
+	for (int i = 0; i < kHotkeyCount; ++i) {
+		const int y = kHkRow0 + i * kHkRowH;
+		if (i % 2)
+			HkFill(dc, HkRect(20, y, kHkW - 40, kHkRowH), RGB(43, 43, 43));
+		HkText(dc, kHotkeyNames[i], HkRect(30, y, 230, kHkRowH), gHk.font, text, left);
+		const RECT k = HkKeyRect(i);
+		const bool active = gHk.capture == i, hot = gHk.hover == i && gHk.capture < 0;
+		HkFill(dc, k, active ? RGB(70, 50, 25) : hot ? RGB(58, 58, 58) : keyBg);
+		HkFrame(dc, k, active || hot ? orange : RGB(70, 70, 70));
+		HkText(dc, active ? L"Press keys\x2026" : HotkeyText(gHk.code[i]), k, gHk.font, gHk.code[i] > 0 || active ? text : dim, centre);
+	}
+
+	HkText(dc, gHk.note.empty() ? std::wstring(L"Avoid keys ZBrush already uses: ZBrush's own hotkey may win.") : gHk.note,
+		HkRect(20, HkBottom() + 6, kHkW - 40, 30), gHk.small, gHk.note.empty() ? dim : orange, DT_LEFT | DT_WORDBREAK);
+	const RECT d = HkDefaultsRect(), c = HkCloseRect();
+	HkFill(dc, d, gHk.hover == 100 ? RGB(66, 66, 66) : panel);
+	HkFrame(dc, d, RGB(80, 80, 80));
+	HkText(dc, L"Defaults", d, gHk.font, text, centre);
+	HkFill(dc, c, gHk.hover == 101 ? RGB(250, 160, 60) : orange);
+	HkText(dc, L"Close", c, gHk.bold, RGB(20, 20, 20), centre);
+
+	if (gHk.capture >= 0) {
+		// Dim everything behind the popup.
+		BLENDFUNCTION bf = {AC_SRC_OVER, 0, 150, 0};
+		HDC shade = CreateCompatibleDC(dc);
+		HBITMAP sb = CreateCompatibleBitmap(dc, 1, 1);
+		HGDIOBJ os = SelectObject(shade, sb);
+		SetPixel(shade, 0, 0, RGB(0, 0, 0));
+		AlphaBlend(dc, 0, 0, cr.right, cr.bottom, shade, 0, 0, 1, 1, bf);
+		SelectObject(shade, os);
+		DeleteObject(sb);
+		DeleteDC(shade);
+		const RECT p = HkPopupRect();
+		HkFill(dc, p, RGB(52, 52, 52));
+		HkFrame(dc, p, orange);
+		const int px = kHkW / 2 - 190, py = kHkRow0 + 20;
+		HkText(dc, std::wstring(L"New hotkey for ") + kHotkeyNames[gHk.capture], HkRect(px, py + 10, 380, 22), gHk.bold, text, centre);
+		std::wstring shown;
+		if (gHk.pending >= 0)
+			shown = HotkeyText(gHk.pending);
+		else {
+			const int m = HotkeyMods();
+			shown = m ? HotkeyText(m | '?') : L"Press the keys";
+			if (m)
+				shown.back() = L'\x2026';
+		}
+		HkText(dc, shown, HkRect(px, py + 38, 380, 40), gHk.big, gHk.pending >= 0 ? orange : dim, centre);
+		HkText(dc, gHk.error.empty() ? std::wstring(L"Enter to set   \x00B7   Esc to cancel   \x00B7   Backspace for none") : gHk.error,
+			HkRect(px, py + 86, 380, 20), gHk.small, gHk.error.empty() ? text : red, centre);
+		HkText(dc, L"Ctrl, Alt and Shift with a letter, number or symbol key", HkRect(px, py + 110, 380, 20), gHk.small, dim, centre);
+	}
+	BitBlt(out, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
+	SelectObject(dc, oldBmp);
+	DeleteObject(bmp);
+	DeleteDC(dc);
+}
+
+static int HkHit(int x, int y)
+{
+	const POINT p = {x, y};
+	RECT r;
+	for (int i = 0; i < kHotkeyCount; ++i)
+		if (r = HkKeyRect(i), PtInRect(&r, p))
+			return i;
+	if (r = HkDefaultsRect(), PtInRect(&r, p))
+		return 100;
+	if (r = HkCloseRect(), PtInRect(&r, p))
+		return 101;
+	return -1;
+}
+
+static void HkCommit()
+{
+	const int row = gHk.capture, code = gHk.pending;
+	gHk.note.clear();
+	if (code > 0)
+		for (int i = 0; i < kHotkeyCount; ++i)
+			if (i != row && gHk.code[i] == code) {
+				gHk.code[i] = 0;
+				gHk.note = HotkeyText(code) + L" moved from " + kHotkeyNames[i] + L" to " + kHotkeyNames[row] + L".";
+			}
+	gHk.code[row] = code;
+	gHk.capture = -1;
+}
+
+static LRESULT CALLBACK HkProc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
+{
+	switch (msg) {
+	case WM_PAINT: {
+		PAINTSTRUCT ps;
+		HDC dc = BeginPaint(w, &ps);
+		HkPaint(w, dc);
+		EndPaint(w, &ps);
+		return 0;
+	}
+	case WM_ERASEBKGND:
+		return 1;
+	case WM_MOUSEMOVE: {
+		const int h = HkHit(static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)));
+		if (h != gHk.hover) {
+			gHk.hover = h;
+			InvalidateRect(w, nullptr, FALSE);
+		}
+		TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, w, 0};
+		TrackMouseEvent(&t);
+		return 0;
+	}
+	case WM_MOUSELEAVE:
+		gHk.hover = -1;
+		InvalidateRect(w, nullptr, FALSE);
+		return 0;
+	case WM_LBUTTONDOWN: {
+		const int h = HkHit(static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)));
+		if (gHk.capture >= 0) {
+			const RECT p = HkPopupRect();
+			const POINT pt = {static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+			if (!PtInRect(&p, pt))
+				gHk.capture = -1;  // a click off the popup cancels
+		} else if (h >= 0 && h < kHotkeyCount) {
+			gHk.capture = h;
+			gHk.pending = -1;
+			gHk.error.clear();
+		} else if (h == 100) {
+			memcpy(gHk.code, kHotkeyDefaults, sizeof gHk.code);
+			gHk.note = L"Jef's default hotkeys are back.";
+		} else if (h == 101) {
+			gHk.done = true;
+		}
+		InvalidateRect(w, nullptr, FALSE);
+		return 0;
+	}
+	case WM_KEYDOWN:
+	case WM_SYSKEYDOWN: {
+		const UINT vk = static_cast<UINT>(wp);
+		if (gHk.capture < 0) {
+			if (vk == VK_ESCAPE || vk == VK_RETURN)
+				gHk.done = true;
+			return 0;
+		}
+		if (vk == VK_ESCAPE) {
+			gHk.capture = -1;
+		} else if (vk == VK_RETURN) {
+			if (gHk.pending >= 0)
+				HkCommit();
+			else
+				gHk.error = L"Press the new keys first (Esc cancels).";
+		} else if (vk == VK_BACK || vk == VK_DELETE) {
+			gHk.pending = 0;
+			gHk.error.clear();
+		} else if (vk != VK_SHIFT && vk != VK_CONTROL && vk != VK_MENU && vk != VK_LWIN && vk != VK_RWIN) {
+			const int c = HotkeyChar(vk);
+			if (c) {
+				gHk.pending = c | HotkeyMods();
+				gHk.error.clear();
+			} else {
+				gHk.error = L"ZBrush can't use that key for a hotkey: use a letter, number or symbol.";
+			}
+		}
+		InvalidateRect(w, nullptr, FALSE);
+		return 0;
+	}
+	case WM_KEYUP:
+	case WM_SYSKEYUP:
+		InvalidateRect(w, nullptr, FALSE);  // the modifiers shown while choosing
+		return 0;
+	case WM_CHAR:
+	case WM_SYSCHAR:
+		return 0;  // no beep for Alt+key
+	case WM_CLOSE:
+		gHk.done = true;
+		return 0;
+	}
+	return DefWindowProcW(w, msg, wp, lp);
+}
+
+static HWND HkOwner()
+{
+	HWND f = GetForegroundWindow();
+	DWORD pid = 0;
+	if (f)
+		GetWindowThreadProcessId(f, &pid);
+	if (f && pid == GetCurrentProcessId())
+		return GetAncestor(f, GA_ROOTOWNER);
+	return gZBrushWnd;
+}
+
+// "show build c0 .. c8": the window; returns 1 + the number of hotkeys
+// changed. "get i": row i's code after it. "saved i": row i from
+// hotkeys.txt, or -1.
+ZFUNC RSHotkeys(char* text, double, char*, int, char*, int, char**)
+{
+	char mode[16] = {};
+	int n = 0;
+	if (!text || sscanf(text, "%15s%n", mode, &n) != 1)
+		return -1;
+	const char* rest = text + n;
+	if (!strcmp(mode, "get") || !strcmp(mode, "saved")) {
+		const int i = atoi(rest);
+		if (i < 0 || i >= kHotkeyCount)
+			return -1;
+		if (!strcmp(mode, "get"))
+			return static_cast<float>(gHk.code[i]);
+		int saved[kHotkeyCount];
+		return HotkeyLoad(saved) ? static_cast<float>(saved[i]) : -1.0f;
+	}
+	if (strcmp(mode, "show"))
+		return -1;
+	int used = 0;
+	gHk.scriptBuild = static_cast<int>(strtol(rest, const_cast<char**>(&rest), 10));
+	for (int i = 0; i < kHotkeyCount; ++i) {
+		char* end = nullptr;
+		const long v = strtol(rest, &end, 10);
+		gHk.code[i] = end != rest && v >= 0 ? static_cast<int>(v) : 0;
+		used += end != rest;
+		rest = end;
+	}
+	memcpy(gHk.start, gHk.code, sizeof gHk.code);
+	gHk.capture = gHk.pending = gHk.hover = -1;
+	gHk.done = false;
+	gHk.note.clear();
+	gHk.error.clear();
+
+	HWND owner = HkOwner();
+	HDC sdc = GetDC(nullptr);
+	gHk.s = GetDeviceCaps(sdc, LOGPIXELSY) / 96.0;
+	ReleaseDC(nullptr, sdc);
+	auto mk = [](int px, int weight) {
+		return CreateFontW(-static_cast<int>(px * gHk.s), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+	};
+	gHk.font = mk(14, FW_NORMAL);
+	gHk.bold = mk(14, FW_SEMIBOLD);
+	gHk.big = mk(22, FW_SEMIBOLD);
+	gHk.small = mk(12, FW_NORMAL);
+
+	HINSTANCE inst = reinterpret_cast<HINSTANCE>(&__ImageBase);
+	static bool registered = false;
+	if (!registered) {
+		WNDCLASSEXW wc = {sizeof wc};
+		wc.lpfnWndProc = HkProc;
+		wc.hInstance = inst;
+		wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));  // IDC_ARROW
+		wc.lpszClassName = L"JefHotkeys";
+		registered = RegisterClassExW(&wc) != 0;
+	}
+	const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU, ex = WS_EX_DLGMODALFRAME;
+	RECT r = {0, 0, static_cast<LONG>(kHkW * gHk.s), static_cast<LONG>(HkHeight() * gHk.s)};
+	AdjustWindowRectEx(&r, style, FALSE, ex);
+	RECT o = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+	if (owner)
+		GetWindowRect(owner, &o);
+	const int ww = r.right - r.left, wh = r.bottom - r.top;
+	HWND w = CreateWindowExW(ex, L"JefHotkeys", L"Jef: About + Hotkeys", style, (o.left + o.right - ww) / 2, (o.top + o.bottom - wh) / 2,
+		ww, wh, owner, nullptr, inst, nullptr);
+	if (!w)
+		return -1;
+	// A dark title bar where Windows has one (DWMWA_USE_IMMERSIVE_DARK_MODE).
+	if (HMODULE dwm = LoadLibraryW(L"dwmapi.dll")) {
+		using SetAttr = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+		if (auto set = reinterpret_cast<SetAttr>(GetProcAddress(dwm, "DwmSetWindowAttribute"))) {
+			const BOOL on = TRUE;
+			set(w, 20, &on, sizeof on);
+		}
+		FreeLibrary(dwm);
+	}
+	if (owner)
+		EnableWindow(owner, FALSE);
+	ShowWindow(w, SW_SHOW);
+	SetForegroundWindow(w);
+	SetFocus(w);
+	MSG m;
+	bool quit = false;
+	while (!gHk.done) {
+		const BOOL got = GetMessageW(&m, nullptr, 0, 0);
+		if (got <= 0) {
+			quit = got == 0;
+			break;
+		}
+		DispatchMessageW(&m);  // no TranslateMessage: keys are read as keys
+	}
+	if (owner) {
+		EnableWindow(owner, TRUE);
+		SetForegroundWindow(owner);
+	}
+	DestroyWindow(w);
+	for (HFONT* f : {&gHk.font, &gHk.bold, &gHk.big, &gHk.small}) {
+		DeleteObject(*f);
+		*f = nullptr;
+	}
+	if (quit)
+		PostQuitMessage(static_cast<int>(m.wParam));
+	int changed = 0;
+	for (int i = 0; i < kHotkeyCount; ++i)
+		changed += gHk.code[i] != gHk.start[i];
+	if (changed)
+		HotkeySave();
+	char line[160];
+	sprintf_s(line, "about + hotkeys: %d codes read, %d changed", used, changed);
+	if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
+		fprintf(f, "%lu %s\n", GetTickCount(), line);
+		fclose(f);
+	}
+	return static_cast<float>(1 + changed);
 }
