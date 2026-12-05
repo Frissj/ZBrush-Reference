@@ -115,10 +115,10 @@ inline uintptr_t RipTarget(uintptr_t insn, int dispAt, int insnLen)
 template <typename T>
 inline bool Get(uintptr_t at, T& out)
 {
-	if (!Readable(reinterpret_cast<const void*>(at), sizeof(T)))
-		return false;
-	memcpy(&out, reinterpret_cast<const void*>(at), sizeof(T));
-	return true;
+	// Through ReadProcessMemory, which fails instead of faulting: the worker
+	// thread reads too, and ZBrush may free what it points to in between.
+	SIZE_T got = 0;
+	return at && ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(at), &out, sizeof(T), &got) && got == sizeof(T);
 }
 
 inline uintptr_t Doc()

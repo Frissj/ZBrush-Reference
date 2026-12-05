@@ -222,7 +222,7 @@ ZFUNC RSAnchorGet(char* text, double, char*, int, char*, int, char**)
 
 // The DLL's build number, so the script can tell when ZBrush still has an
 // older DLL loaded (the overlay keeps it loaded until ZBrush closes).
-static const int kDllBuild = 257;
+static const int kDllBuild = 258;
 
 ZFUNC RSVersion(char*, double, char*, int, char*, int, char**)
 {
@@ -4744,7 +4744,11 @@ static void NativeDepth()
 		return;
 	}
 	const float empty = zbn::EmptyDepth();
-	float corner = z.Row(0)[0];
+	float corner = 0;
+	if (!ReadOwn(reinterpret_cast<uintptr_t>(z.px), &corner, sizeof corner)) {
+		gDepth.ok = false;
+		return;
+	}
 	gDepth.ok = true;
 	gDepth.base = reinterpret_cast<uintptr_t>(z.px);
 	gDepth.image = z.obj;
