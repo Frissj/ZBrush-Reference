@@ -270,7 +270,7 @@ ZFUNC RSAnchorGet(char* text, double, char*, int, char*, int, char**)
 
 // The DLL's build number, so the script can tell when ZBrush still has an
 // older DLL loaded (the overlay keeps it loaded until ZBrush closes).
-static const int kDllBuild = 269;
+static const int kDllBuild = 270;
 
 ZFUNC RSVersion(char*, double, char*, int, char*, int, char**)
 {
@@ -4827,6 +4827,36 @@ static void ComposeRows(const unsigned char* src, int srcStride, int wx0, int wy
 		}
 	}
 	});
+	// Thin things ZBrush draws over the canvas (its document frame lines, a
+	// pixel or two wide) go behind the panel too, while the cursor is off it.
+	// A menu is a solid block of them, long both ways, and stays on top. Done
+	// once this blit's key is complete, as the test reads its neighbours.
+	if (gMode == 1 && !hover) {
+		const int kThin = 12;
+		auto ui = [&](int xo, int yo) { return gKeyLive[static_cast<size_t>(yo) * f.ow + xo] == 128; };
+		auto thin = [&](int xo, int yo) {
+			int h = 1, v = 1;
+			for (int k = 1; h < kThin && xo - k >= 0 && ui(xo - k, yo); ++k) ++h;
+			for (int k = 1; h < kThin && xo + k < f.ow && ui(xo + k, yo); ++k) ++h;
+			if (h < kThin)
+				return true;
+			for (int k = 1; v < kThin && yo - k >= 0 && ui(xo, yo - k); ++k) ++v;
+			for (int k = 1; v < kThin && yo + k < f.oh && ui(xo, yo + k); ++k) ++v;
+			return v < kThin;
+		};
+		const int pya = std::max(y0, f.oy + py), pyb = std::min(y1, f.oy + py + ph);
+		const int pxa = std::max(x0, f.ox + px), pxb = std::min(x1, f.ox + px + pw);
+		for (int y = pya; y < pyb; ++y) {
+			const int yo = y - f.oy;
+			uint32_t* d = dst + static_cast<size_t>(y - wy0) * cols;
+			const uint32_t* refRow = ref + static_cast<size_t>(yo) * f.ow;
+			for (int x = pxa; x < pxb; ++x) {
+				const int xo = x - f.ox;
+				if (ui(xo, yo) && thin(xo, yo))
+					d[x - wx0] = refRow[xo] | 0xFF000000u;
+			}
+		}
+	}
 	// A menu that opened (or closed) over the widgets in this blit: the
 	// canvas is put on screen again with the right choice.
 	const bool after = gMode == 1 && !hover && WidgetsAlone(f);
