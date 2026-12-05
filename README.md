@@ -13,7 +13,7 @@ You can show the references in two ways:
   keeps the other view on the part of the model you're working on, at any
   angle and in perspective.
 
-JRef draws in its own click-through window over ZBrush's canvas. You keep
+JRef draws into ZBrush's own canvas as ZBrush puts it on screen. You keep
 sculpting as normal, and ZBrush's menus, gizmo and cursor stay on top.
 
 ## Install
