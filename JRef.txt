@@ -23,9 +23,9 @@
 [IConfig, 2022]
 [IShowActions, 0]
 
-[VarDef, zrsBuild, "build 260"]
+[VarDef, zrsBuild, "build 261"]
 [VarDef, zrsDll, "JRef_Data\JRef64.dll"]
-[VarDef, zrsDllBuild, 260]
+[VarDef, zrsDllBuild, 261]
 [VarDef, zrsPx, 0]
 [VarDef, zrsPy, 0]
 [VarDef, zrsPz, 0]
@@ -45,7 +45,18 @@
 [VarDef, zrsTick, 0]
 [VarDef, zrsMsg2, ""]
 [VarDef, zrsAutoAnchored, 0]
+[VarDef, zrsCleared, 0]
+[VarDef, zrsEditFill, -1]
+[VarDef, zrsEditAfter, -1]
+[VarDef, zrsKx, 0]
+[VarDef, zrsKy, 0]
+[VarDef, zrsKz, 0]
 [VarDef, zrsKsx, 0]
+[VarDef, zrsKsy, 0]
+[VarDef, zrsKsz, 0]
+[VarDef, zrsKrx, 0]
+[VarDef, zrsKry, 0]
+[VarDef, zrsKrz, 0]
 [VarDef, zrsPersp, ""]
 [VarDef, zrsView, -1]
 [VarDef, zrsOk, 0]
@@ -194,6 +205,31 @@
 	]
 ]
 
+// Layer:Clear can drop the model out of Edit mode. ZRSRestore puts it back:
+// if Edit is off after the clear, it draws the current tool at the model's
+// saved position with a canvas drag (in Draw mode, which ZBrush returns to
+// when Edit turns off; Transform:Draw is pressed only where that path exists),
+// turns Edit on and restores the transform saved before the clear (zrsK*).
+[RoutineDef, ZRSRestore,
+	[VarSet, zrsEditFill, [IGet, Transform:Edit]]
+	[If, zrsEditFill == 0,
+		[If, [IExists, "Transform:Draw"], [IPress, Transform:Draw]]
+		[CanvasClick, zrsKx, zrsKy, zrsKx + 40, zrsKy + 40]
+		[IPress, Transform:Edit]
+		[TransformSet, zrsKx, zrsKy, zrsKz, zrsKsx, zrsKsy, zrsKsz, zrsKrx, zrsKry, zrsKrz]
+	]
+	[VarSet, zrsEditAfter, [IGet, Transform:Edit]]
+]
+
+// Clears the canvas layer: anything baked into the canvas (an image plane, a
+// fill, earlier drops of the tool) goes, so only the model is left in front
+// of the reference. The background is not changed, so a project saved with
+// the overlay on looks as it always does.
+[RoutineDef, ZRSKeyBackground,
+	[VarSet, zrsCleared, [IExists, "Layer:Clear"]]
+	[If, zrsCleared, [IPress, "Layer:Clear"]]
+]
+
 // Projects saved by builds before 91 have the magenta key colour as their
 // background: this puts back the one saved then (grey 48 if none was).
 [RoutineDef, ZRSRestoreBackground,
@@ -332,6 +368,10 @@
 		[FileExecute, zrsDll, "RSStatus", "~JRef: put the model in Edit mode first."]
 		,
 		[RoutineCall, ZRSRestoreBackground]
+		[TransformGet, zrsKx, zrsKy, zrsKz, zrsKsx, zrsKsy, zrsKsz, zrsKrx, zrsKry, zrsKrz]
+		[RoutineCall, ZRSKeyBackground]
+		[RoutineCall, ZRSRestore]
+		[FileExecute, zrsDll, "RSLog", [StrMerge, "overlay: canvas layer cleared ", zrsCleared, ", edit after ", zrsEditAfter]]
 		[VarSet, zrsAutoAnchored, 0]
 		[If, [FileExecute, zrsDll, "RSAnchorGet", "0"] <= 0,
 			[RoutineCall, ZRSAnchorNow]
