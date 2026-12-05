@@ -222,7 +222,7 @@ ZFUNC RSAnchorGet(char* text, double, char*, int, char*, int, char**)
 
 // The DLL's build number, so the script can tell when ZBrush still has an
 // older DLL loaded (the overlay keeps it loaded until ZBrush closes).
-static const int kDllBuild = 261;
+static const int kDllBuild = 262;
 
 ZFUNC RSVersion(char*, double, char*, int, char*, int, char**)
 {
@@ -4525,6 +4525,20 @@ static bool NativeLayout(const NativeFrame& f, OverlayState& st)
 	return true;
 }
 
+// The cursor over the PureRef panel (the panel then fades to 40%), for an
+// overlay of ow x oh window pixels.
+static bool PanelHover(int ow, int oh, const OverlayState& st)
+{
+	if (gMode != 1 || ow <= 0 || oh <= 0)
+		return false;
+	int px = 0, py = 0, pw = 0, ph = 0;
+	PanelRect(ow, oh, px, py, pw, ph);
+	POINT cur;
+	GetCursorPos(&cur);
+	const double cxo = cur.x - st.screenX, cyo = cur.y - st.screenY;
+	return cxo >= px && cxo < px + pw && cyo >= py && cyo < py + ph;
+}
+
 static inline uint32_t Over(uint32_t top, uint32_t under)
 {
 	const unsigned a = top >> 24;
@@ -4556,10 +4570,7 @@ static void ComposeRows(const unsigned char* src, int srcStride, int wx0, int wy
 	const int m = (100 - gModelOpacity) * 256 / 100;
 	int px = 0, py = 0, pw = 0, ph = 0;
 	PanelRect(f.ow, f.oh, px, py, pw, ph);
-	POINT cur;
-	GetCursorPos(&cur);
-	const double cxo = cur.x - st.screenX, cyo = cur.y - st.screenY;
-	const bool hover = gMode == 1 && cxo >= px && cxo < px + pw && cyo >= py && cyo < py + ph;
+	const bool hover = PanelHover(f.ow, f.oh, st);
 	AcquireSRWLockExclusive(&gKeyLock);
 	if (gKeyLiveW != f.ow || gKeyLiveH != f.oh) {
 		gKeyLive.assign(static_cast<size_t>(f.ow) * f.oh, 128);
@@ -4824,6 +4835,16 @@ static DWORD WINAPI WorkerThread(LPVOID ready)
 		const OverlayState st = gOverlay;
 		LeaveCriticalSection(&gOverlayLock);
 		if (st.visible) {
+			// ZBrush repaints only patches round the cursor as it moves: when
+			// the cursor goes onto or off the panel, the whole canvas is
+			// repainted, so the panel fades or comes back all at once (not
+			// patch by patch, half faded).
+			static int hoverDrawn = -1;
+			const int hover = PanelHover(gRefLayer.w, gRefLayer.h, st) ? 1 : 0;
+			if (hover != hoverDrawn) {
+				hoverDrawn = hover;
+				InvalidateCanvas();
+			}
 			CopyKeyShare();
 			EnterCriticalSection(&gTrackLock);
 			RotFollow();
