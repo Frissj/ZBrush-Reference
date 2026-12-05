@@ -61,9 +61,55 @@ static std::wstring DllFolder()
 
 // Where the DLL writes (frames, logs, this computer's settings): its own
 // folder, or, when that cannot be written (installed in ZBrush's ZStartup
-// folder without admin rights), C:\\Users\\Public\\Documents\\JRef\\. The
+// folder without admin rights), C:\\Users\\Public\\Documents\\Jef\\. The
 // script asks RSDataFolder which, to find frame0.png.
 static std::wstring gDataFolder;
+
+// Deletes a folder and everything in it, as far as Windows allows (a loaded
+// DLL stays).
+static void DeleteTree(const std::wstring& dir)
+{
+	WIN32_FIND_DATAW fd;
+	HANDLE h = FindFirstFileW((dir + L"*").c_str(), &fd);
+	if (h != INVALID_HANDLE_VALUE) {
+		do {
+			const std::wstring name = fd.cFileName;
+			if (name == L"." || name == L"..")
+				continue;
+			if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+				DeleteTree(dir + name + L"\\");
+			else
+				DeleteFileW((dir + name).c_str());
+		} while (FindNextFileW(h, &fd));
+		FindClose(h);
+	}
+	RemoveDirectoryW(dir.c_str());
+}
+
+// Moves the settings and logs of a folder from before the rename to Jef
+// (build 266) into its new one: each file the new folder does not have yet,
+// but not the old DLL, its install record or its frames. Then deletes the
+// old folder.
+static void MoveOldData(const std::wstring& from, const std::wstring& to)
+{
+	WIN32_FIND_DATAW fd;
+	HANDLE h = FindFirstFileW((from + L"*").c_str(), &fd);
+	if (h == INVALID_HANDLE_VALUE)
+		return;
+	do {
+		const std::wstring name = fd.cFileName;
+		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+			continue;
+		const size_t dot = name.find_last_of(L'.');
+		const std::wstring ext = dot == std::wstring::npos ? L"" : name.substr(dot);
+		if (_wcsicmp(ext.c_str(), L".dll") == 0 || _wcsicmp(ext.c_str(), L".old") == 0 || _wcsicmp(name.c_str(), L"source.txt") == 0 ||
+			_wcsicmp(name.c_str(), L"build.txt") == 0 || _wcsicmp(name.c_str(), L"trash.psd") == 0)
+			continue;
+		CopyFileW((from + name).c_str(), (to + name).c_str(), TRUE);
+	} while (FindNextFileW(h, &fd));
+	FindClose(h);
+	DeleteTree(from);
+}
 
 static std::wstring DataFolder()
 {
@@ -75,13 +121,15 @@ static std::wstring DataFolder()
 		CloseHandle(h);
 		gDataFolder = own;
 	} else {
-		CreateDirectoryW(L"C:\\Users\\Public\\Documents\\JRef", nullptr);
-		gDataFolder = L"C:\\Users\\Public\\Documents\\JRef\\";
+		CreateDirectoryW(L"C:\\Users\\Public\\Documents\\Jef", nullptr);
+		gDataFolder = L"C:\\Users\\Public\\Documents\\Jef\\";
+		// Settings from before the rename (build 266), when it was JRef.
+		MoveOldData(L"C:\\Users\\Public\\Documents\\JRef\\", gDataFolder);
 	}
 	return gDataFolder;
 }
 
-// 1 when the DLL writes to C:\\Users\\Public\\Documents\\JRef\\, 0 when to its own
+// 1 when the DLL writes to C:\\Users\\Public\\Documents\\Jef\\, 0 when to its own
 // folder.
 extern "C" __declspec(dllexport) float RSDataFolder(char*, double, char*, int, char*, int, char**)
 {
@@ -98,8 +146,8 @@ static std::wstring Widen(const char* text)
 	return out;
 }
 
-// A JRef project: the folder ("<images folder>\\JRef\\") where a project's
-// views (project.jref), outlines, display settings and copies of its images
+// A Jef project: the folder ("<images folder>\\Jef\\", JRef\\ before build
+// 266) where a project's views (project.jef), outlines, display settings and copies of its images
 // are kept, so it can be copied to another computer with the images. The last
 // one opened is reopened next time (last_project.txt next to the DLL).
 // Without one, the DLL's folder holds them.
@@ -222,7 +270,7 @@ ZFUNC RSAnchorGet(char* text, double, char*, int, char*, int, char**)
 
 // The DLL's build number, so the script can tell when ZBrush still has an
 // older DLL loaded (the overlay keeps it loaded until ZBrush closes).
-static const int kDllBuild = 265;
+static const int kDllBuild = 266;
 
 ZFUNC RSVersion(char*, double, char*, int, char*, int, char**)
 {
@@ -1270,7 +1318,7 @@ static bool BuildRefLayer(const OverlayState& st)
 		int px, py, pw, ph;
 		PanelRect(w, h, px, py, pw, ph);
 		if (gMulti) {
-			// The upper image's view above the lower's (ZPlugin > JRef >
+			// The upper image's view above the lower's (JEF >
 			// Upper Image and Lower Image).
 			const int hh = ph / 2;
 			// Both cells from one reading of the rotation: each read its own,
@@ -1410,7 +1458,13 @@ static DWORD gLastFrameAt = 0;  // when the overlay last composited a new captur
 static std::wstring ViewsPath()
 {
 	const std::wstring folder = ProjectFolder();
-	return folder + (gProjectDir.empty() ? L"views.txt" : L"project.jref");
+	if (gProjectDir.empty())
+		return folder + L"views.txt";
+	// A project from before build 266 has project.jref: renamed on first use.
+	const std::wstring path = folder + L"project.jef";
+	if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES)
+		MoveFileW((folder + L"project.jref").c_str(), path.c_str());
+	return path;
 }
 
 static std::wstring MaskPath(int i)
@@ -3853,7 +3907,7 @@ static void TakeFrame(const OverlayState& st, const double d[3][3], const std::v
 	// Each kept frame saved for working out offline how the planes, the
 	// pivot and the rotation fit (build 177: the best depth scale and
 	// perspective still left 34-62% of points impossible between angles):
-	// JRef_Data\frames\frame<n>.txt, the camera and every value it was taken
+	// Jef_Data\frames\frame<n>.txt, the camera and every value it was taken
 	// from, and frame<n>.bin, the half-size plane.
 	if (!gTesting) {
 		static int saved = 0;
@@ -4370,7 +4424,7 @@ static int ViewTickCodes(const std::vector<int>& codes)
 // ---------------------------------------------------------------------------
 // Native display. ZBrush draws its whole interface, the canvas included, into
 // one image (the window image, ZbNative.h) and puts the parts that changed on
-// screen with SetDIBitsToDevice. JRef takes that import's place: each rect
+// screen with SetDIBitsToDevice. Jef takes that import's place: each rect
 // ZBrush puts on screen is copied, the reference composited into the copy
 // where ZBrush's canvas shows, and the copy put on screen instead. ZBrush's
 // own image is never changed, so ZBrush draws exactly as it always does.
@@ -4476,6 +4530,8 @@ struct NativeFrame {
 	int ow = 0, oh = 0;          // the overlay (the document at the zoom)
 	int cx0 = 0, cy0 = 0, cx1 = 0, cy1 = 0;  // the canvas showing it, window pixels
 	int tx0 = 0, ty0 = 0, tx1 = 0, ty1 = 0;  // ZBrush's Thumbnail View, if shown (else empty)
+	zbn::Img thumb;                          // its image, and the part of it shown there
+	float thumbSrc[4] = {0, 0, 0, 0};
 };
 
 static bool NativeFrameNow(NativeFrame& f)
@@ -4493,7 +4549,7 @@ static bool NativeFrameNow(NativeFrame& f)
 	f.cy0 = std::max(f.vm.vy0, f.oy);
 	f.cx1 = std::min(f.vm.vx1, f.ox + f.ow);
 	f.cy1 = std::min(f.vm.vy1, f.oy + f.oh);
-	if (!zbn::Thumbnail(f.vm, f.tx0, f.ty0, f.tx1, f.ty1))
+	if (!zbn::Thumbnail(f.vm, f.tx0, f.ty0, f.tx1, f.ty1) || !zbn::ThumbnailImage(f.thumb, f.thumbSrc))
 		f.tx0 = f.ty0 = f.tx1 = f.ty1 = 0;
 	return f.cx1 > f.cx0 && f.cy1 > f.cy0 && f.ow > 0 && f.oh > 0;
 }
@@ -4562,6 +4618,31 @@ static bool NativeLayout(const NativeFrame& f, OverlayState& st)
 	return true;
 }
 
+// Window pixel w at (x, y), inside the Thumbnail View's rectangle, is the
+// thumbnail's own image (ZBrush copies it there, scaled to the rectangle):
+// within a few levels of the image pixel it maps to or a neighbour of it.
+static bool IsThumbnail(const NativeFrame& f, int x, int y, uint32_t w)
+{
+	const double sx = f.thumbSrc[0] + (x - f.tx0 + 0.5) * (f.thumbSrc[2] - f.thumbSrc[0]) / (f.tx1 - f.tx0);
+	const double sy = f.thumbSrc[1] + (y - f.ty0 + 0.5) * (f.thumbSrc[3] - f.thumbSrc[1]) / (f.ty1 - f.ty0);
+	const int cx = static_cast<int>(floor(sx)), cy = static_cast<int>(floor(sy));
+	for (int ny = cy - 1; ny <= cy + 1; ++ny) {
+		if (ny < 0 || ny >= f.thumb.h)
+			continue;
+		const uint32_t* row = f.thumb.Row32(ny);
+		for (int nx = cx - 1; nx <= cx + 1; ++nx) {
+			if (nx < 0 || nx >= f.thumb.w)
+				continue;
+			int most = 0;
+			for (int k = 0; k < 24; k += 8)
+				most = std::max(most, abs(static_cast<int>(w >> k & 255) - static_cast<int>(row[nx] >> k & 255)));
+			if (most <= 12)
+				return true;
+		}
+	}
+	return false;
+}
+
 // The cursor over the PureRef panel (the panel then fades to 40%), for an
 // overlay of ow x oh window pixels.
 static bool PanelHover(int ow, int oh, const OverlayState& st)
@@ -4574,6 +4655,41 @@ static bool PanelHover(int ow, int oh, const OverlayState& st)
 	GetCursorPos(&cur);
 	const double cxo = cur.x - st.screenX, cyo = cur.y - st.screenY;
 	return cxo >= px && cxo < px + pw && cyo >= py && cyo < py + ph;
+}
+
+// ZBrush's canvas widgets at the canvas's top-right corner (the navigation
+// head and the axis gizmo) lie inside this square of window pixels.
+static const int kWidgetBox = 300;
+
+static void WidgetBox(const NativeFrame& f, int& x0, int& y0, int& x1, int& y1)
+{
+	x1 = f.cx1;
+	y0 = f.cy0;
+	x0 = std::max(f.cx0, x1 - kWidgetBox);
+	y1 = std::min(f.cy1, y0 + kWidgetBox);
+}
+
+// The widgets alone in their box, by the key the last composites recorded:
+// nothing ZBrush draws over the canvas (128) on the box's edges, which the
+// widgets keep clear of. A menu or popup open over the box crosses an edge,
+// and then stays on top. Takes gKeyLock held.
+static bool WidgetsAlone(const NativeFrame& f)
+{
+	int x0, y0, x1, y1;
+	WidgetBox(f, x0, y0, x1, y1);
+	if (x1 - x0 < 8 || y1 - y0 < 8 || gKeyLiveW != f.ow || gKeyLiveH != f.oh)
+		return false;
+	auto ui = [&](int x, int y) { return gKeyLive[static_cast<size_t>(y - f.oy) * f.ow + (x - f.ox)] == 128; };
+	// 3 pixels in: a frame line ZBrush draws along the canvas's edge does
+	// not count.
+	const int ex0 = x0 + 3, ey0 = y0 + 3, ex1 = x1 - 4, ey1 = y1 - 4;
+	for (int x = ex0; x <= ex1; ++x)
+		if (ui(x, ey0) || ui(x, ey1))
+			return false;
+	for (int y = ey0; y <= ey1; ++y)
+		if (ui(ex0, y) || ui(ex1, y))
+			return false;
+	return true;
 }
 
 static inline uint32_t Over(uint32_t top, uint32_t under)
@@ -4614,6 +4730,10 @@ static void ComposeRows(const unsigned char* src, int srcStride, int wx0, int wy
 		gKeyLiveW = f.ow;
 		gKeyLiveH = f.oh;
 	}
+	// The panel covers ZBrush's canvas widgets too while the cursor is off it.
+	int bx0, by0, bx1, by1;
+	WidgetBox(f, bx0, by0, bx1, by1);
+	const bool coverWidgets = gMode == 1 && !hover && WidgetsAlone(f);
 	std::vector<int> dxOf(std::max(0, x1 - x0));
 	for (int x = x0; x < x1; ++x)
 		dxOf[x - x0] = std::min(f.shaded.w - 1, std::max(0, static_cast<int>(floor((x + 0.5 - f.vm.ox) * inv))));
@@ -4660,10 +4780,14 @@ static void ComposeRows(const unsigned char* src, int srcStride, int wx0, int wy
 			const unsigned char kind = !canvas ? 128 : z[dx] >= f.empty ? 255 : 0;
 			key[xo] = kind;
 			// What ZBrush draws over the canvas stays on top of the panel
-			// (submenus, the gizmo, the cursor), except its Thumbnail View,
-			// which the panel covers (its rectangle as ZBrush places it).
+			// (submenus, the cursor), except its Thumbnail View, which the
+			// panel covers: in its rectangle, the pixels that are the
+			// thumbnail's own image (a menu open over it stays on top). And
+			// the head and axis gizmo, while the cursor is off the panel and
+			// no menu is open over them.
 			const bool inPanel = gMode == 1 && panelRow && xo >= px && xo < px + pw;
-			if (kind == 128 && !(inPanel && x >= f.tx0 && x < f.tx1 && y >= f.ty0 && y < f.ty1))
+			if (kind == 128 && !(inPanel && ((coverWidgets && x >= bx0 && x < bx1 && y >= by0 && y < by1) ||
+				(x >= f.tx0 && x < f.tx1 && y >= f.ty0 && y < f.ty1 && IsThumbnail(f, x, y, w)))))
 				continue;
 			uint32_t& out = d[x - wx0];
 			const uint32_t rf = refRow[xo];
@@ -4698,7 +4822,12 @@ static void ComposeRows(const unsigned char* src, int srcStride, int wx0, int wy
 		}
 	}
 	});
+	// A menu that opened (or closed) over the widgets in this blit: the
+	// canvas is put on screen again with the right choice.
+	const bool after = gMode == 1 && !hover && WidgetsAlone(f);
 	ReleaseSRWLockExclusive(&gKeyLock);
+	if (after != coverWidgets)
+		InvalidateCanvas();
 }
 
 static bool NativeCompose(HDC dc, int xd, int yd, DWORD w, DWORD h, int xs, int ys, UINT start, UINT lines, const VOID* bits,
@@ -4840,7 +4969,7 @@ static DWORD WINAPI WorkerThread(LPVOID ready)
 	wc.hInstance = GetModuleHandleW(nullptr);
 	wc.lpszClassName = L"JRefWorker";
 	RegisterClassW(&wc);
-	gOverlayWnd = CreateWindowExW(0, wc.lpszClassName, L"JRef", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
+	gOverlayWnd = CreateWindowExW(0, wc.lpszClassName, L"Jef", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
 	SetEvent(static_cast<HANDLE>(ready));
 	DWORD fpsAt = GetTickCount();
 	LONG fpsFrom = gComposed;
@@ -4925,7 +5054,7 @@ static void EnsureLock()
 
 // Once a session: finds ZBrush's internals, replaces its blit, starts the
 // worker and the input hooks, and keeps the DLL loaded for them. False (and
-// the reason logged) when this ZBrush is not one JRef knows.
+// the reason logged) when this ZBrush is not one Jef knows.
 static bool EnsureOverlay()
 {
 	EnsureLock();
@@ -4968,7 +5097,7 @@ static bool EnsureOverlay()
 // text: "docW docH ratio px py anchorX anchorY [scale]": the document's size,
 // ZBrush's layout as TransformGet gives it (ratio: its scale over the
 // anchor's), and the scale itself. Shows the reference. Returns 100, -1 for
-// bad arguments, -2 if this ZBrush's display is not one JRef can read (see
+// bad arguments, -2 if this ZBrush's display is not one Jef can read (see
 // nav_log.txt).
 ZFUNC RSOverlayStart(char* text, double, char*, int, char*, int, char**)
 {
@@ -5852,7 +5981,7 @@ static void SwitchProject(const std::wstring& dir);
 static void WriteLink(const std::wstring& zpr);
 static std::wstring gCurrentZpr;  // the ZBrush project last opened or saved
 
-// Without a project, the first image loaded starts one in a JRef folder next
+// Without a project, the first image loaded starts one in a Jef folder next
 // to it. The image is copied into the project ("Front.png" ...) and stored
 // by that name, so the project keeps working when moved. Returns the stored
 // path (the original if it cannot be copied).
@@ -5869,7 +5998,7 @@ static std::string ProjectImage(int slot, const char* source)
 			std::vector<std::wstring> paths;
 			for (const View& v : before)
 				paths.push_back(v.path.empty() ? L"" : ResolveImage(v.path));
-			const std::wstring dir = src.substr(0, slash + 1) + L"JRef\\";
+			const std::wstring dir = src.substr(0, slash + 1) + L"Jef\\";
 			CreateDirectoryW(dir.c_str(), nullptr);
 			SwitchProject(dir);
 			bool empty = true;
@@ -5939,7 +6068,7 @@ static void SwitchProject(const std::wstring& dir)
 // ---------------------------------------------------------------------------
 // ZBrush projects. ZBrush's own opens and saves of .zpr files are watched (its
 // imports of CreateFileW/A and CloseHandle are pointed here), so each ZBrush
-// project gets "<project>.jref" next to it naming its JRef folder (relative to
+// project gets "<project>.jef" (.jref before build 266) next to it naming its Jef folder (relative to
 // the project, and absolute): opening the project again, on this computer or
 // another, reopens its references. A .zpr read only in part (Lightbox
 // thumbnails) does not count; a project without a .jref keeps the references
@@ -5982,7 +6111,7 @@ static bool IsZpr(const std::wstring& path)
 
 static std::wstring LinkFor(const std::wstring& zpr)
 {
-	return zpr.substr(0, zpr.size() - 4) + L".jref";
+	return zpr.substr(0, zpr.size() - 4) + L".jef";
 }
 
 static std::wstring FolderOf(const std::wstring& path)
@@ -6004,7 +6133,7 @@ static std::string Utf8(const std::wstring& w)
 	return utf8;
 }
 
-// The JRef folder a link file names: relative to the link first (the
+// The Jef folder a link file names: relative to the link first (the
 // project moved with its references), then absolute. Empty if neither.
 static std::wstring ReadLink(const std::wstring& link)
 {
@@ -6018,7 +6147,7 @@ static std::wstring ReadLink(const std::wstring& link)
 			lines[i][--n] = 0;
 	}
 	fclose(f);
-	if (strcmp(lines[0], "JRef link") != 0)
+	if (strcmp(lines[0], "Jef link") != 0 && strcmp(lines[0], "JRef link") != 0)
 		return L"";
 	std::wstring dir = FolderOf(link) + Widen(lines[1]);
 	if (lines[1][0] && IsFolder(dir))
@@ -6043,7 +6172,7 @@ static void WriteLink(const std::wstring& zpr)
 	while (!r.empty() && (r[0] == L'\\' || r[0] == L'/'))
 		r = r.substr(1);
 	if (FILE* f = _wfopen(LinkFor(zpr).c_str(), L"wb")) {
-		fprintf(f, "JRef link\n%s\n%s\n", Utf8(r).c_str(), Utf8(gProjectDir).c_str());
+		fprintf(f, "Jef link\n%s\n%s\n", Utf8(r).c_str(), Utf8(gProjectDir).c_str());
 		fclose(f);
 		ProjectLog("project linked to", zpr);
 	}
@@ -6058,12 +6187,14 @@ static void ZprDone(const std::wstring& zpr, bool write)
 	if (write) {
 		WriteLink(zpr);
 	} else {
-		const std::wstring dir = ReadLink(LinkFor(zpr));
-		ProjectLog(dir.empty() ? "zbrush project opened, no JRef project:" : "zbrush project opened:", zpr);
+		std::wstring dir = ReadLink(LinkFor(zpr));
+		if (dir.empty())  // linked before build 266
+			dir = ReadLink(zpr.substr(0, zpr.size() - 4) + L".jref");
+		ProjectLog(dir.empty() ? "zbrush project opened, no Jef project:" : "zbrush project opened:", zpr);
 		// A project without a link starts with no references (the first image
-		// loaded makes it a JRef project, and saving links it). Builds 90-186
+		// loaded makes it a Jef project, and saving links it). Builds 90-186
 		// kept the references open, and another project showed the last one's
-		// images. One saved before JRef watched it is reopened with Project >
+		// images. One saved before Jef watched it is reopened with Project >
 		// Open Project.
 		if (_wcsicmp(dir.c_str(), gProjectDir.c_str()) != 0)
 			SwitchProject(dir);
@@ -6538,7 +6669,8 @@ static void InstallZprHooks()
 		return;
 	gZprReady = true;
 	InitializeCriticalSection(&gZprLock);
-	// Only the first JRef DLL in ZBrush watches its files: a second one (the
+	// Only the first Jef DLL in ZBrush watches its files (the name stays
+	// JRef's, so a JRef DLL from before build 266 counts): a second one (the
 	// installed copy and this folder's both loaded, as when an update
 	// installs a copy ZBrush is still about to load) would hook the hooks and
 	// see every save twice. The mutex lives as long as ZBrush.
@@ -6546,7 +6678,7 @@ static void InstallZprHooks()
 	swprintf(name, 64, L"Local\\JRefFileHooks-%lu", GetCurrentProcessId());
 	CreateMutexW(nullptr, FALSE, name);
 	if (GetLastError() == ERROR_ALREADY_EXISTS) {
-		ProjectLog("another JRef DLL already watches ZBrush's project files; this one does not:", DllFolder());
+		ProjectLog("another Jef DLL already watches ZBrush's project files; this one does not:", DllFolder());
 		return;
 	}
 	HMODULE k32 = GetModuleHandleW(L"kernel32.dll"), kb = GetModuleHandleW(L"kernelbase.dll");
@@ -6942,7 +7074,7 @@ static DWORD WINAPI StatusThread(LPVOID ready)
 	wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
 	RegisterClassW(&wc);
 	HWND wnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED, L"JRefStatus",
-		L"JRef", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, wc.hInstance, nullptr);
+		L"Jef", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, wc.hInstance, nullptr);
 	if (wnd) {
 		SetLayeredWindowAttributes(wnd, 0, 240, LWA_ALPHA);
 		SetWindowDisplayAffinity(wnd, 0x11);  // WDA_EXCLUDEFROMCAPTURE
@@ -7074,13 +7206,13 @@ ZFUNC RSIsOn(char* text, double, char*, int, char*, int, char**)
 	return on ? 1.0f : 0.0f;
 }
 
-// Copies JRef into ZBrush's ZStartup\ZPlugs64 folder (JRef.zsc there as
-// ZZ_JRef.zsc, the DLL and icon in JRef_Data next to it), so loading JRef.txt once with
+// Copies Jef into ZBrush's ZStartup\ZPlugs64 folder (Jef.zsc there as
+// ZZ_Jef.zsc, the DLL and icon in Jef_Data next to it), so loading Jef.txt once with
 // ZScript > Load installs it. Returns 1 if installed, 2 if installed over
 // another build (an update: ZBrush then runs the installed copy, which makes
 // the buttons), 0 if this already is the installed copy, -1 if it could not
 // be written (no permission), -2 if ZBrush has no ZPlugs64 folder, -3 if
-// JRef.zsc is not next to JRef_Data.
+// Jef.zsc is not next to Jef_Data.
 ZFUNC RSInstall(char*, double, char*, int, char*, int, char**)
 {
 	wchar_t exe[MAX_PATH] = {0};
@@ -7088,16 +7220,26 @@ ZFUNC RSInstall(char*, double, char*, int, char*, int, char**)
 	const std::wstring plugs = FolderOf(exe) + L"ZStartup\\ZPlugs64\\";
 	if (!IsFolder(plugs))
 		return -2;
-	const std::wstring own = DllFolder();  // the JRef_Data folder
-	const std::wstring parent = FolderOf(own.substr(0, own.size() - 1));  // where JRef.zsc is
-	if (_wcsicmp(parent.c_str(), plugs.c_str()) == 0)
+	const std::wstring own = DllFolder();  // the Jef_Data folder
+	const std::wstring parent = FolderOf(own.substr(0, own.size() - 1));  // where Jef.zsc is
+	// The install from before the rename to Jef (build 266): its plugin
+	// would load as well. Its settings move into this one's folder once
+	// ZBrush no longer loads its DLL (the next start).
+	DeleteFileW((plugs + L"ZZ_JRef.zsc").c_str());
+	DeleteFileW((plugs + L"JRef.zsc").c_str());
+	if (_wcsicmp(parent.c_str(), plugs.c_str()) == 0) {
+		static bool moved = false;
+		if (!moved && IsFolder(plugs + L"JRef_Data\\") && !GetModuleHandleW(L"JRef64.dll"))
+			MoveOldData(plugs + L"JRef_Data\\", own);
+		moved = true;
 		return 0;
+	}
 	// Once a session, the same answer after: the top level (and this) runs
 	// on every press.
 	static int done = 0;
 	if (done)
 		return static_cast<float>(done == 1 ? 0 : done);
-	const std::wstring zsc = parent + L"JRef.zsc";
+	const std::wstring zsc = parent + L"Jef.zsc";
 	if (GetFileAttributesW(zsc.c_str()) == INVALID_FILE_ATTRIBUTES)
 		return -3;
 	// An installed copy that differs from this one is an older build.
@@ -7113,10 +7255,10 @@ ZFUNC RSInstall(char*, double, char*, int, char*, int, char**)
 		return true;
 	};
 	std::string mine, theirs;
-	const bool update = readAll(plugs + L"ZZ_JRef.zsc", theirs) && readAll(zsc, mine) && mine != theirs;
-	const std::wstring data = plugs + L"JRef_Data\\";
+	const bool update = readAll(plugs + L"ZZ_Jef.zsc", theirs) && readAll(zsc, mine) && mine != theirs;
+	const std::wstring data = plugs + L"Jef_Data\\";
 	CreateDirectoryW(data.c_str(), nullptr);
-	const wchar_t* files[2] = {L"JRef64.dll", L"trash.psd"};
+	const wchar_t* files[2] = {L"Jef64.dll", L"trash.psd"};
 	for (const wchar_t* f : files) {
 		const std::wstring from = own + f, to = data + f;
 		if (!CopyFileW(from.c_str(), to.c_str(), FALSE)) {
@@ -7128,13 +7270,13 @@ ZFUNC RSInstall(char*, double, char*, int, char*, int, char**)
 				return -1;
 		}
 	}
-	// Installed as ZZ_JRef.zsc: ZBrush loads ZPlugs64's plugins in name
+	// Installed as ZZ_Jef.zsc: ZBrush loads ZPlugs64's plugins in name
 	// order, and an update (the installed copy loading this folder's
-	// JRef.txt at startup) stops the plugins after it from loading, so JRef
-	// goes last. A JRef.zsc from before is removed (it would load twice).
-	if (!CopyFileW(zsc.c_str(), (plugs + L"ZZ_JRef.zsc").c_str(), FALSE))
+	// Jef.txt at startup) stops the plugins after it from loading, so Jef
+	// goes last. A Jef.zsc from before is removed (it would load twice).
+	if (!CopyFileW(zsc.c_str(), (plugs + L"ZZ_Jef.zsc").c_str(), FALSE))
 		return -1;
-	DeleteFileW((plugs + L"JRef.zsc").c_str());
+	DeleteFileW((plugs + L"Jef.zsc").c_str());
 	// Where it was installed from, for the installed copy to update itself
 	// at startup when that folder has another build: the folder, then a 0
 	// byte (ZScript's MemReadString reads up to it).

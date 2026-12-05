@@ -20,22 +20,26 @@ sculpting as normal, and ZBrush's menus, gizmo and cursor stay on top.
 
 Jef needs ZBrush 2023 on Windows 10 or 11. Nothing needs building.
 
-1. Download `JRef-buildN.zip` from the
+1. Download `Jef-buildN.zip` from the
    [latest release](https://github.com/Frissj/ZBrush-Reference/releases/latest)
    and unzip it anywhere.
-2. In ZBrush 2023, go to **ZScript > Load** and pick `JRef\JRef.txt`.
-3. That's it. Jef copies itself into `ZStartup\ZPlugs64` (as `ZZ_JRef.zsc`,
-   with its `JRef_Data` folder). From then on it loads every time ZBrush
-   starts, in the **Jef** menu. You can delete the unzipped folder.
+2. In ZBrush 2023, go to **ZScript > Load** and pick `Jef\Jef.txt`.
+3. That's it. Jef copies itself into `ZStartup\ZPlugs64` (as `ZZ_Jef.zsc`,
+   with its `Jef_Data` folder). From then on it loads every time ZBrush
+   starts, in the **JEF** menu. You can delete the unzipped folder.
 
-To update, load `JRef.txt` from a newer release the same way. If `ZPlugs64`
+To update, load `Jef.txt` from a newer release the same way. If `ZPlugs64`
 can't be written without admin rights, Jef keeps its log and settings in
-`C:\Users\Public\Documents\JRef` instead.
+`C:\Users\Public\Documents\Jef` instead.
+
+Jef was called JRef before build 266. Installing it removes the old
+`ZZ_JRef.zsc`, and the next time ZBrush starts it moves the old
+`JRef_Data` settings into `Jef_Data`. Projects saved by JRef still open.
 
 ## Getting started
 
 1. Put the model in Edit mode and snap to a view, for example Front.
-2. Open **Jef > Views** and press **Load Front** to pick the image.
+2. Open **JEF > Views** and press **Load Front** to pick the image.
 3. Press **Overlay**. Jef finds the canvas, and the image appears behind the
    model.
 4. If the image needs lining up, press **Adjust Image**. Drag inside it to move
@@ -46,7 +50,7 @@ can't be written without admin rights, Jef keeps its log and settings in
 
 ## Controls
 
-All controls are in the **Jef** menu.
+All controls are in the **JEF** menu.
 
 | Control | What it does |
 | --- | --- |
@@ -55,7 +59,7 @@ All controls are in the **Jef** menu.
 | Classic / PureRef | The display mode: the image behind the model, or in a panel at the side. |
 | Auto Persp | Each time you change mode, puts ZBrush's **Persp** back as you last had it in that mode. At first it's on in PureRef and off in Classic. |
 | Reset | Snaps to the Front view lined up with its image. Also resets Gamma, Saturation and every image's Adjust Image size and position. Asks first, since it can't be undone. |
-| Swap Side | Moves the PureRef panel to the other side of the canvas. Only shown in PureRef. |
+| Swap Side | Moves the PureRef panel to the other side of the canvas. Only shown in PureRef. The panel covers ZBrush's Thumbnail View, and the navigation head and axis gizmo in the canvas's top-right corner, until you move the mouse over it. |
 | Adjust Image | Moves and scales the current image to line it up with the model. Only shown in Classic. |
 | Auto Fit to Model | In Classic, fits the current reference silhouette to the visible model, searching scale, position and rotation across the available CPU cores. Snap to the matching view, show the whole model and let the canvas settle first. Works best with a plain photo background. Saves the placement with the project; turn on Adjust Image and press Ctrl+Z to undo. |
 | Anchor | Records the current zoom and position as the 1:1 match with the image. |
@@ -74,13 +78,13 @@ match internal facial landmarks. Busy backgrounds, different crops and
 different model/photo silhouettes may need manual adjustment. A failed fit
 leaves the previous placement in place and shows a short explanation.
 
-The first image you load starts a project: a `JRef` folder next to that image.
+The first image you load starts a project: a `Jef` folder next to that image.
 It holds copies of the images, each view's outline and your settings. You can
 move the folder or copy it to another computer, then open it with
 **Project > Open Project**.
 
 Jef also watches ZBrush open and save `.zpr` files. When you save a ZBrush
-project, Jef writes a `.jref` link file next to it. Opening that ZBrush
+project, Jef writes a `.jef` link file next to it. Opening that ZBrush
 project again, on any computer, reopens its references. A ZBrush project with
 no link opens with no references.
 
@@ -123,7 +127,7 @@ Projects work on any ZBrush 2023.
 
 Only needed if you change the source: the releases and the repo come with the
 DLL built. The overlay, camera tracking and project watching live in
-`JRef_Data\JRef64.dll`, built from `dll\ReferenceScaler.cpp` and
+`Jef_Data\Jef64.dll`, built from `dll\ReferenceScaler.cpp` and
 `dll\ZbNative.h` (where Jef reads ZBrush's data). To build it you
 need Visual Studio 2026 (x64 C++ tools):
 
@@ -131,15 +135,15 @@ need Visual Studio 2026 (x64 C++ tools):
 cmd //c "dll\\build.bat"
 ```
 
-That writes `JRef_Data\JRef64.dll` and `JRef_Data\build.txt`. The build number
-is `kDllBuild` in the source, and `zrsBuild`/`zrsDllBuild` in `JRef.txt`. Bump
+That writes `Jef_Data\Jef64.dll` and `Jef_Data\build.txt`. The build number
+is `kDllBuild` in the source, and `zrsBuild`/`zrsDllBuild` in `Jef.txt`. Bump
 all three together. The plugin refuses a DLL whose build doesn't match. A
 copy installed from this folder updates itself when ZBrush starts and finds a
 newer build here.
 
 ## Troubleshooting
 
-- Jef writes a log to `JRef_Data\nav_log.txt` next to the installed DLL. It
+- Jef writes a log to `Jef_Data\nav_log.txt` next to the installed DLL. It
   records whether it found ZBrush's data (the `native:` line), view snaps,
   Auto Fit and each project it opened.
 - **Project > About** shows which build is running and whether the DLL loaded.

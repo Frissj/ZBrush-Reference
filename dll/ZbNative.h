@@ -53,7 +53,7 @@ struct State {
 	std::string why;
 	uintptr_t docGlobal = 0, winGlobal = 0, projGlobal = 0;
 	// For the Thumbnail View's rectangle (optional: 0 if not found).
-	uintptr_t uiGlobal = 0, thumbOffGlobal = 0;
+	uintptr_t uiGlobal = 0, thumbOffGlobal = 0, thumbImgGlobal = 0;
 	uintptr_t lo = 0, hi = 0;  // ZBrush.exe's image
 };
 inline State& S() { static State s; return s; }
@@ -241,12 +241,12 @@ inline bool View(ViewMap& v)
 }
 
 // ZBrush's Thumbnail View, in window-image pixels, as sub_1414A2780 places it
-// (unmagnified): shown when the Show switch (interface item at +0x8400, bit 0
-// of +28) is on and the mode float at [[thumbOff]+0x38]+0x70 is 0; Size
-// (+0x8418, value at +32) on the document's longer side, the other by its
-// aspect; at the view's inner rectangle's top left, 33 in when the switch at
-// +0xB3A8 is on, then 1 across and down. False when it is not shown or not
-// found.
+// for drawing (magnified): shown when the Show switch (interface item at
+// +0x8400, bit 0 of +28) is on and the mode float at [[thumbOff]+0x38]+0x70
+// is 0; Size (+0x8418, value at +32) times Magnify (+0x8420) on the
+// document's longer side, the other by its aspect; at the view's inner
+// rectangle's top left, 33 in when the switch at +0xB3A8 is on, then 1 across
+// and down. False when it is not shown or not found.
 inline bool Thumbnail(const ViewMap& v, int& x0, int& y0, int& x1, int& y1)
 {
 	const State& s = S();
@@ -261,13 +261,27 @@ inline bool Thumbnail(const ViewMap& v, int& x0, int& y0, int& x1, int& y1)
 	int in = 0;
 	if (Get(ui + 0xB3A8, inset) && inset && Get(inset + 28, bits) && (bits & 1))
 		in = 33;
-	const int n = static_cast<int>(sz), iw = static_cast<int>(dw), ih = static_cast<int>(dh);
+	uintptr_t mag = 0;
+	float mg = 1;
+	if (!Get(ui + 0x8420, mag) || !mag || !Get(mag + 32, mg) || mg < 1 || mg > 100)
+		mg = 1;
+	const int n = static_cast<int>(sz) * static_cast<int>(mg), iw = static_cast<int>(dw), ih = static_cast<int>(dh);
 	const double w = iw < ih ? static_cast<double>(n) / ih * iw : n, h = iw < ih ? n : static_cast<double>(n) / iw * ih;
 	x0 = v.vx0 + in + 1;
 	y0 = v.vy0 + in + 1;
 	x1 = x0 + static_cast<int>(ceil(w));
 	y1 = y0 + static_cast<int>(ceil(h));
 	return true;
+}
+
+// The thumbnail's own image and the part of it ZBrush copies into the
+// Thumbnail View's rectangle (its rect at +72: x0, y0, x1, y1).
+inline bool ThumbnailImage(Img& img, float src[4])
+{
+	const State& s = S();
+	uintptr_t o = 0;
+	return s.thumbImgGlobal && Get(s.thumbImgGlobal, o) && o && ImageOf(o, img) && Get(o + 72, src[0]) && Get(o + 76, src[1]) &&
+		Get(o + 80, src[2]) && Get(o + 84, src[3]) && src[2] > src[0] && src[3] > src[1];
 }
 
 // ZBrush's camera: TransformGet's position, its scale, and the rotation
@@ -340,6 +354,10 @@ inline bool Resolve()
 		s.uiGlobal = RipTarget(t, 3, 7);
 	if (const uintptr_t t = Find("48 8B 05 ? ? ? ? 0F 57 C9 48 8B 48 38 8B 41 70"))
 		s.thumbOffGlobal = RipTarget(t, 3, 7);
+	// The thumbnail's image, which ZBrush copies into its rectangle
+	// (sub_1414A25C0: mov qword [image],0; mov r9b,1). Optional.
+	if (const uintptr_t t = Find("48 C7 05 ? ? ? ? 00 00 00 00 41 B1 01"))
+		s.thumbImgGlobal = RipTarget(t, 3, 11);
 	s.ok = true;
 	Img w;
 	ViewMap v;
