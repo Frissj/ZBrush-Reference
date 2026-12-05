@@ -54,6 +54,8 @@ struct State {
 	uintptr_t docGlobal = 0, winGlobal = 0, projGlobal = 0;
 	// For the Thumbnail View's rectangle (optional: 0 if not found).
 	uintptr_t uiGlobal = 0, thumbOffGlobal = 0, thumbImgGlobal = 0;
+	// The menu bar and the routine that lays out a window's items (optional).
+	uintptr_t menuBarGlobal = 0, layoutFn = 0;
 	uintptr_t lo = 0, hi = 0;  // ZBrush.exe's image
 };
 inline State& S() { static State s; return s; }
@@ -358,6 +360,12 @@ inline bool Resolve()
 	// (sub_1414A25C0: mov qword [image],0; mov r9b,1). Optional.
 	if (const uintptr_t t = Find("48 C7 05 ? ? ? ? 00 00 00 00 41 B1 01"))
 		s.thumbImgGlobal = RipTarget(t, 3, 11);
+	// The menu bar (IPalette's handler, sub_1403D0D70: mov rdx,[menu bar];
+	// lea r9,[r14+1Ch]; mov byte [rsp+28h],1) and the routine IHide calls to
+	// lay a window's items out again (sub_141452C20). Optional.
+	if (const uintptr_t t = Find("48 8B 15 ? ? ? ? 4D 8D 4E 1C C6 44 24 28 01"))
+		s.menuBarGlobal = RipTarget(t, 3, 7);
+	s.layoutFn = Find("48 89 5C 24 ? 57 48 83 EC 20 48 8B 01 48 8B F9 FF 90 A0 02 00 00 41 B0 01");
 	s.ok = true;
 	Img w;
 	ViewMap v;
@@ -366,6 +374,20 @@ inline bool Resolve()
 		s.why = "found, but the document, window image or view do not read as expected";
 		return false;
 	}
+	return true;
+}
+
+// Lays ZBrush's menu bar out again, as IHide does for a window it hides
+// from. IPalette inserts a new menu in the bar's alphabetical order but
+// leaves the bar's layout as it was, so the menu shows at the end until
+// something lays the bar out. ZBrush's UI thread only (a ZScript call).
+inline bool LayoutMenuBar()
+{
+	const State& s = S();
+	uintptr_t bar = 0;
+	if (!s.menuBarGlobal || !s.layoutFn || !Get(s.menuBarGlobal, bar) || !bar)
+		return false;
+	reinterpret_cast<void(__fastcall*)(uintptr_t)>(s.layoutFn)(bar);
 	return true;
 }
 

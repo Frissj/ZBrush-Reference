@@ -270,7 +270,7 @@ ZFUNC RSAnchorGet(char* text, double, char*, int, char*, int, char**)
 
 // The DLL's build number, so the script can tell when ZBrush still has an
 // older DLL loaded (the overlay keeps it loaded until ZBrush closes).
-static const int kDllBuild = 266;
+static const int kDllBuild = 267;
 
 ZFUNC RSVersion(char*, double, char*, int, char*, int, char**)
 {
@@ -7176,6 +7176,19 @@ ZFUNC RSPersp(char* text, double, char*, int, char*, int, char**)
 		fclose(f);
 	}
 	return result;
+}
+
+// Lays ZBrush's menu bar out again once a session, after the script has made
+// the JEF menu: IPalette puts it in the bar's alphabetical order but ZBrush
+// draws it at the end until the bar is next laid out. 1 if done.
+ZFUNC RSMenuBar(char*, double, char*, int, char*, int, char**)
+{
+	static bool done = false;
+	if (done)
+		return 1;
+	done = zbn::Resolve() && zbn::LayoutMenuBar();
+	ProjectLog(done ? "menu bar laid out" : "menu bar not found; not laid out", L"");
+	return done ? 1.0f : 0.0f;
 }
 
 ZFUNC RSIsOn(char* text, double, char*, int, char*, int, char**)
