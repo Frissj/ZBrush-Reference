@@ -52,6 +52,8 @@ struct State {
 	bool tried = false, ok = false;
 	std::string why;
 	uintptr_t docGlobal = 0, winGlobal = 0, projGlobal = 0;
+	// For the Thumbnail View's rectangle (optional: 0 if not found).
+	uintptr_t uiGlobal = 0, thumbOffGlobal = 0;
 	uintptr_t lo = 0, hi = 0;  // ZBrush.exe's image
 };
 inline State& S() { static State s; return s; }
@@ -238,6 +240,36 @@ inline bool View(ViewMap& v)
 	return v.vx1 > v.vx0 && v.vy1 > v.vy0;
 }
 
+// ZBrush's Thumbnail View, in window-image pixels, as sub_1414A2780 places it
+// (unmagnified): shown when the Show switch (interface item at +0x8400, bit 0
+// of +28) is on and the mode float at [[thumbOff]+0x38]+0x70 is 0; Size
+// (+0x8418, value at +32) on the document's longer side, the other by its
+// aspect; at the view's inner rectangle's top left, 33 in when the switch at
+// +0xB3A8 is on, then 1 across and down. False when it is not shown or not
+// found.
+inline bool Thumbnail(const ViewMap& v, int& x0, int& y0, int& x1, int& y1)
+{
+	const State& s = S();
+	uintptr_t ui = 0, show = 0, size = 0, inset = 0, t = 0, d = Doc();
+	unsigned char bits = 0;
+	float sz = 0, off = 1, dw = 0, dh = 0;
+	if (!s.uiGlobal || !s.thumbOffGlobal || !d || !Get(s.uiGlobal, ui) || !ui || !Get(ui + 0x8400, show) || !show ||
+		!Get(show + 28, bits) || !(bits & 1) || !Get(ui + 0x8418, size) || !size || !Get(size + 32, sz) || sz < 1 ||
+		!Get(s.thumbOffGlobal, t) || !t || !Get(t + 0x38, t) || !t || !Get(t + 0x70, off) || off != 0 ||
+		!Get(d + 64, dw) || !Get(d + 68, dh) || dw < 1 || dh < 1)
+		return false;
+	int in = 0;
+	if (Get(ui + 0xB3A8, inset) && inset && Get(inset + 28, bits) && (bits & 1))
+		in = 33;
+	const int n = static_cast<int>(sz), iw = static_cast<int>(dw), ih = static_cast<int>(dh);
+	const double w = iw < ih ? static_cast<double>(n) / ih * iw : n, h = iw < ih ? n : static_cast<double>(n) / iw * ih;
+	x0 = v.vx0 + in + 1;
+	y0 = v.vy0 + in + 1;
+	x1 = x0 + static_cast<int>(ceil(w));
+	y1 = y0 + static_cast<int>(ceil(h));
+	return true;
+}
+
 // ZBrush's camera: TransformGet's position, its scale, and the rotation
 // matrix (rows normalised: the stored one carries the scale).
 inline bool Camera(double pos[3], double scale[3], double rot[9])
@@ -301,6 +333,13 @@ inline bool Resolve()
 	s.docGlobal = RipTarget(a + 7, 3, 7);
 	s.winGlobal = RipTarget(b, 3, 7);
 	s.projGlobal = RipTarget(c, 3, 7);
+	// The Thumbnail View's rectangle (sub_1414A2780): mov rcx,[interface
+	// items]; mov rax,[rcx+8400h]; test rax,rax, and mov rax,[..]; xorps
+	// xmm1,xmm1; mov rcx,[rax+38h]; mov eax,[rcx+70h]. Optional.
+	if (const uintptr_t t = Find("48 8B 0D ? ? ? ? 48 8B 81 00 84 00 00 48 85 C0"))
+		s.uiGlobal = RipTarget(t, 3, 7);
+	if (const uintptr_t t = Find("48 8B 05 ? ? ? ? 0F 57 C9 48 8B 48 38 8B 41 70"))
+		s.thumbOffGlobal = RipTarget(t, 3, 7);
 	s.ok = true;
 	Img w;
 	ViewMap v;

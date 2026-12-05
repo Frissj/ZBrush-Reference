@@ -222,7 +222,7 @@ ZFUNC RSAnchorGet(char* text, double, char*, int, char*, int, char**)
 
 // The DLL's build number, so the script can tell when ZBrush still has an
 // older DLL loaded (the overlay keeps it loaded until ZBrush closes).
-static const int kDllBuild = 263;
+static const int kDllBuild = 264;
 
 ZFUNC RSVersion(char*, double, char*, int, char*, int, char**)
 {
@@ -4475,6 +4475,7 @@ struct NativeFrame {
 	int ox = 0, oy = 0;          // the document's (0, 0), window pixels
 	int ow = 0, oh = 0;          // the overlay (the document at the zoom)
 	int cx0 = 0, cy0 = 0, cx1 = 0, cy1 = 0;  // the canvas showing it, window pixels
+	int tx0 = 0, ty0 = 0, tx1 = 0, ty1 = 0;  // ZBrush's Thumbnail View, if shown (else empty)
 };
 
 static bool NativeFrameNow(NativeFrame& f)
@@ -4492,6 +4493,8 @@ static bool NativeFrameNow(NativeFrame& f)
 	f.cy0 = std::max(f.vm.vy0, f.oy);
 	f.cx1 = std::min(f.vm.vx1, f.ox + f.ow);
 	f.cy1 = std::min(f.vm.vy1, f.oy + f.oh);
+	if (!zbn::Thumbnail(f.vm, f.tx0, f.ty0, f.tx1, f.ty1))
+		f.tx0 = f.ty0 = f.tx1 = f.ty1 = 0;
 	return f.cx1 > f.cx0 && f.cy1 > f.cy0 && f.ow > 0 && f.oh > 0;
 }
 
@@ -4656,11 +4659,11 @@ static void ComposeRows(const unsigned char* src, int srcStride, int wx0, int wy
 			const int xo = x - f.ox;
 			const unsigned char kind = !canvas ? 128 : z[dx] >= f.empty ? 255 : 0;
 			key[xo] = kind;
-			// The PureRef panel goes over everything in the main window's
-			// canvas, ZBrush's Thumbnail View included (menus and popups are
-			// windows of their own, drawn over it).
+			// What ZBrush draws over the canvas stays on top of the panel
+			// (submenus, the gizmo, the cursor), except its Thumbnail View,
+			// which the panel covers (its rectangle as ZBrush places it).
 			const bool inPanel = gMode == 1 && panelRow && xo >= px && xo < px + pw;
-			if (kind == 128 && !inPanel)
+			if (kind == 128 && !(inPanel && x >= f.tx0 && x < f.tx1 && y >= f.ty0 && y < f.ty1))
 				continue;
 			uint32_t& out = d[x - wx0];
 			const uint32_t rf = refRow[xo];
@@ -4942,9 +4945,10 @@ static bool EnsureOverlay()
 	EnumWindows(FindZBrushWindow, reinterpret_cast<LPARAM>(&gZBrushWnd));
 	gNativeOk = found && gBlitSlots > 0 && gZBrushWnd;
 	if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-		fprintf(f, "%lu native: %s; document global %p, window image global %p, projection %p, blit slots replaced %d, ZBrush window %p, %lu ms\n",
+		fprintf(f, "%lu native: %s; document global %p, window image global %p, projection %p, thumbnail globals %p %p, blit slots replaced %d, ZBrush window %p, %lu ms\n",
 			GetTickCount(), gNativeOk ? "ready" : found ? "found, but the blit or window is missing" : zbn::S().why.c_str(),
 			reinterpret_cast<void*>(zbn::S().docGlobal), reinterpret_cast<void*>(zbn::S().winGlobal), reinterpret_cast<void*>(zbn::S().projGlobal),
+			reinterpret_cast<void*>(zbn::S().uiGlobal), reinterpret_cast<void*>(zbn::S().thumbOffGlobal),
 			gBlitSlots, reinterpret_cast<void*>(gZBrushWnd), GetTickCount() - t0);
 		fclose(f);
 	}
