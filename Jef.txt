@@ -24,9 +24,9 @@
 [IConfig, 2022]
 [IShowActions, 0]
 
-[VarDef, zrsBuild, "build 267"]
+[VarDef, zrsBuild, "build 268"]
 [VarDef, zrsDll, "Jef_Data\Jef64.dll"]
-[VarDef, zrsDllBuild, 267]
+[VarDef, zrsDllBuild, 268]
 [VarDef, zrsPx, 0]
 [VarDef, zrsPy, 0]
 [VarDef, zrsPz, 0]
@@ -898,3 +898,20 @@
 // The JEF menu in its alphabetical place on the menu bar now, rather than at
 // the end until the bar is next laid out (once a session).
 [FileExecute, zrsDll, "RSMenuBar"]
+
+// Hotkeys, as ZBrush codes them: the key's lower-case character plus 256
+// for Shift, 512 for Ctrl and 1024 for Alt (so Ctrl+Alt is 1536). Each is
+// set only while the item has none, so one you assign yourself (Ctrl+Alt+
+// click the button, then press the key; Preferences > Hotkeys > Store keeps
+// it) is never overwritten. In order: Ctrl+Alt+O Overlay, Ctrl+Alt+Shift+O
+// Overlay Off, Ctrl+Alt+C Classic, Ctrl+Alt+P PureRef, Ctrl+Alt+S Swap Side,
+// Ctrl+Alt+A Adjust Image, Ctrl+Alt+F Auto Fit to Model, Ctrl+Alt+M
+// Multiview.
+[If, [IGetHotkey, "JEF:Overlay"] == 0, [ISetHotkey, "JEF:Overlay", 1647]]
+[If, [IGetHotkey, "JEF:Overlay Off"] == 0, [ISetHotkey, "JEF:Overlay Off", 1903]]
+[If, [IGetHotkey, "JEF:Classic Mode"] == 0, [ISetHotkey, "JEF:Classic Mode", 1635]]
+[If, [IGetHotkey, "JEF:PureRef Mode"] == 0, [ISetHotkey, "JEF:PureRef Mode", 1648]]
+[If, [IGetHotkey, "JEF:Swap Side"] == 0, [ISetHotkey, "JEF:Swap Side", 1651]]
+[If, [IGetHotkey, "JEF:Image:Adjust Image"] == 0, [ISetHotkey, "JEF:Image:Adjust Image", 1633]]
+[If, [IGetHotkey, "JEF:Image:Auto Fit to Model"] == 0, [ISetHotkey, "JEF:Image:Auto Fit to Model", 1638]]
+[If, [IGetHotkey, "JEF:Multiview:Multiview"] == 0, [ISetHotkey, "JEF:Multiview:Multiview", 1645]]

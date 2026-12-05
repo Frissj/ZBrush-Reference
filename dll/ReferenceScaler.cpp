@@ -270,7 +270,7 @@ ZFUNC RSAnchorGet(char* text, double, char*, int, char*, int, char**)
 
 // The DLL's build number, so the script can tell when ZBrush still has an
 // older DLL loaded (the overlay keeps it loaded until ZBrush closes).
-static const int kDllBuild = 267;
+static const int kDllBuild = 268;
 
 ZFUNC RSVersion(char*, double, char*, int, char*, int, char**)
 {
@@ -4657,6 +4657,8 @@ static bool PanelHover(int ow, int oh, const OverlayState& st)
 	return cxo >= px && cxo < px + pw && cyo >= py && cyo < py + ph;
 }
 
+static void ProjectLog(const char* what, const std::wstring& path);
+
 // ZBrush's canvas widgets at the canvas's top-right corner (the navigation
 // head and the axis gizmo) lie inside this square of window pixels.
 static const int kWidgetBox = 300;
@@ -4669,25 +4671,28 @@ static void WidgetBox(const NativeFrame& f, int& x0, int& y0, int& x1, int& y1)
 	y1 = std::min(f.cy1, y0 + kWidgetBox);
 }
 
-// The widgets alone in their box, by the key the last composites recorded:
-// nothing ZBrush draws over the canvas (128) on the box's edges, which the
-// widgets keep clear of. A menu or popup open over the box crosses an edge,
-// and then stays on top. Takes gKeyLock held.
+// The widgets alone in their box, by the key the last composites recorded: no
+// long run of what ZBrush draws over the canvas (128) along the box's left
+// or bottom edge. The widgets sit against the canvas's top and right edges
+// (as does ZBrush's thin frame line, which only crosses the left and bottom
+// edges as a pixel or two). A menu or popup open over the box is far wider
+// and taller than they are, so it crosses the left or bottom edge, and then
+// stays on top. Takes gKeyLock held.
 static bool WidgetsAlone(const NativeFrame& f)
 {
 	int x0, y0, x1, y1;
 	WidgetBox(f, x0, y0, x1, y1);
-	if (x1 - x0 < 8 || y1 - y0 < 8 || gKeyLiveW != f.ow || gKeyLiveH != f.oh)
+	if (x1 - x0 < 32 || y1 - y0 < 32 || gKeyLiveW != f.ow || gKeyLiveH != f.oh)
 		return false;
 	auto ui = [&](int x, int y) { return gKeyLive[static_cast<size_t>(y - f.oy) * f.ow + (x - f.ox)] == 128; };
-	// 3 pixels in: a frame line ZBrush draws along the canvas's edge does
-	// not count.
-	const int ex0 = x0 + 3, ey0 = y0 + 3, ex1 = x1 - 4, ey1 = y1 - 4;
-	for (int x = ex0; x <= ex1; ++x)
-		if (ui(x, ey0) || ui(x, ey1))
+	const int kRun = 16;
+	int run = 0;
+	for (int x = x0; x < x1; ++x)
+		if ((run = ui(x, y1 - 1) ? run + 1 : 0) >= kRun)
 			return false;
-	for (int y = ey0; y <= ey1; ++y)
-		if (ui(ex0, y) || ui(ex1, y))
+	run = 0;
+	for (int y = y0; y < y1; ++y)
+		if ((run = ui(x0, y) ? run + 1 : 0) >= kRun)
 			return false;
 	return true;
 }
@@ -4828,6 +4833,11 @@ static void ComposeRows(const unsigned char* src, int srcStride, int wx0, int wy
 	ReleaseSRWLockExclusive(&gKeyLock);
 	if (after != coverWidgets)
 		InvalidateCanvas();
+	static int logged = -1;
+	if (gMode == 1 && static_cast<int>(after) != logged) {
+		logged = after;
+		ProjectLog(after ? "panel covers the canvas widgets" : "canvas widgets on top (cursor over the panel, or a menu open over them)", L"");
+	}
 }
 
 static bool NativeCompose(HDC dc, int xd, int yd, DWORD w, DWORD h, int xs, int ys, UINT start, UINT lines, const VOID* bits,
@@ -5074,11 +5084,15 @@ static bool EnsureOverlay()
 	EnumWindows(FindZBrushWindow, reinterpret_cast<LPARAM>(&gZBrushWnd));
 	gNativeOk = found && gBlitSlots > 0 && gZBrushWnd;
 	if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-		fprintf(f, "%lu native: %s; document global %p, window image global %p, projection %p, thumbnail globals %p %p, blit slots replaced %d, ZBrush window %p, %lu ms\n",
-			GetTickCount(), gNativeOk ? "ready" : found ? "found, but the blit or window is missing" : zbn::S().why.c_str(),
-			reinterpret_cast<void*>(zbn::S().docGlobal), reinterpret_cast<void*>(zbn::S().winGlobal), reinterpret_cast<void*>(zbn::S().projGlobal),
-			reinterpret_cast<void*>(zbn::S().uiGlobal), reinterpret_cast<void*>(zbn::S().thumbOffGlobal),
-			gBlitSlots, reinterpret_cast<void*>(gZBrushWnd), GetTickCount() - t0);
+		const zbn::State& s = zbn::S();
+		fprintf(f, "%lu native: %s; ZBrush %s, code %p-%p (%lu functions), document global %p, window image global %p, projection %p, thumbnail globals %p %p, "
+			"menu bar %p layout %p, offsets view %#x camera %#x %#x, blit slots replaced %d, ZBrush window %p, %lu ms;%s\n",
+			GetTickCount(), gNativeOk ? "ready" : found ? "found, but the blit or window is missing" : s.why.c_str(), s.version.c_str(),
+			reinterpret_cast<void*>(s.codeLo), reinterpret_cast<void*>(s.codeHi), s.fnCount,
+			reinterpret_cast<void*>(s.docGlobal), reinterpret_cast<void*>(s.winGlobal), reinterpret_cast<void*>(s.projGlobal),
+			reinterpret_cast<void*>(s.uiGlobal), reinterpret_cast<void*>(s.thumbOffGlobal), reinterpret_cast<void*>(s.menuBarGlobal),
+			reinterpret_cast<void*>(s.layoutFn), s.oDocView, s.oCamPos, s.oCamScale, gBlitSlots, reinterpret_cast<void*>(gZBrushWnd), GetTickCount() - t0,
+			s.notes.empty() ? " everything found" : s.notes.c_str());
 		fclose(f);
 	}
 	if (!gNativeOk)
@@ -7186,8 +7200,10 @@ ZFUNC RSMenuBar(char*, double, char*, int, char*, int, char**)
 	static bool done = false;
 	if (done)
 		return 1;
-	done = zbn::Resolve() && zbn::LayoutMenuBar();
-	ProjectLog(done ? "menu bar laid out" : "menu bar not found; not laid out", L"");
+	// Only the menu bar and its routine are needed, not the rest Resolve checks.
+	zbn::Resolve();
+	done = zbn::LayoutMenuBar();
+	ProjectLog(done ? "menu bar laid out" : ("menu bar not laid out (ZBrush " + zbn::S().version + "):" + zbn::S().notes).c_str(), L"");
 	return done ? 1.0f : 0.0f;
 }
 

@@ -69,6 +69,23 @@ All controls are in the **JEF** menu.
 | Upper Image / Lower Image | Which views Multiview shows, top and bottom. |
 | Project | **Open Project** opens a saved Jef project. **About** shows the running build. |
 
+## Hotkeys
+
+| Keys | Does |
+| --- | --- |
+| Ctrl+Alt+O | Overlay |
+| Ctrl+Alt+Shift+O | Overlay Off |
+| Ctrl+Alt+C | Classic |
+| Ctrl+Alt+P | PureRef |
+| Ctrl+Alt+S | Swap Side |
+| Ctrl+Alt+A | Adjust Image |
+| Ctrl+Alt+F | Auto Fit to Model |
+| Ctrl+Alt+M | Multiview |
+
+To change one, assign it the ZBrush way: hold Ctrl+Alt, click the button,
+then press the new key, and use **Preferences > Hotkeys > Store** to keep it.
+Jef only sets its hotkey on a button that has none, so yours stays.
+
 ## Projects
 
 Auto Fit uses the loaded photo and ZBrush's current canvas depth directly;
@@ -117,11 +134,22 @@ the main view, even when you've turned to an angle with no reference image.
 
 ## ZBrush versions
 
-Jef's overlay needs **ZBrush 2023.1.1**. It finds ZBrush's data by patterns
-in ZBrush's own code (found with IDA, listed in `dll\ZbNative.h`) and checks
-that what it finds reads sanely. On a ZBrush it doesn't recognise, Overlay
-says so and writes the reason to `nav_log.txt`; nothing else is affected.
-Projects work on any ZBrush 2023.
+Jef's overlay is built and tested on **ZBrush 2023.1.1**. It holds no
+fixed addresses: it finds ZBrush's data by patterns in ZBrush's own code
+(found with IDA, listed in `dll\ZbNative.h`), searching only ZBrush's code
+as its function table describes it. A pattern counts only where what it
+means checks out (a global it loads lies in ZBrush's data; a function it
+calls starts where ZBrush's function table says a function does; three
+reads of x, y and z are 4 bytes apart). A pattern with no such match, or
+more than one, is not used. Some field offsets (the view, the camera's
+position and scale) are read from the instructions that use them; the
+rest are 2023.1.1's, and Jef checks that what it reads through them is
+sane before using it.
+
+On a ZBrush it can't read, Overlay says so and `nav_log.txt` gets the
+ZBrush version and every pattern that didn't match; nothing else is
+affected, and ZBrush's code is never changed. Projects work on any ZBrush
+2023.
 
 ## Building the DLL
 

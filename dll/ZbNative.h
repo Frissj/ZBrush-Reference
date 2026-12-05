@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace zbn {
 
@@ -56,6 +57,16 @@ struct State {
 	uintptr_t uiGlobal = 0, thumbOffGlobal = 0, thumbImgGlobal = 0;
 	// The menu bar and the routine that lays out a window's items (optional).
 	uintptr_t menuBarGlobal = 0, layoutFn = 0;
+	// ZBrush's code, from its PE function table (.pdata): patterns are looked
+	// for only here, and a function's start is checked against the table.
+	uintptr_t codeLo = 0, codeHi = 0;
+	const RUNTIME_FUNCTION* fns = nullptr;
+	DWORD fnCount = 0;
+	std::string version;  // ZBrush.exe's file version, for the log
+	std::string notes;    // what was read from ZBrush's code, what was not
+	// Field offsets read from ZBrush's own instructions when found (else the
+	// values of ZBrush 2023.1.1, where they were found with IDA).
+	uint32_t oDocView = 792, oCamPos = 0x858, oCamScale = 0x870;
 	uintptr_t lo = 0, hi = 0;  // ZBrush.exe's image
 };
 inline State& S() { static State s; return s; }
@@ -69,9 +80,9 @@ inline bool Readable(const void* p, size_t n)
 	return a + n <= reinterpret_cast<uintptr_t>(m.BaseAddress) + m.RegionSize;
 }
 
-// First match of an IDA-style pattern ("48 8B ? ?") in ZBrush's executable
-// pages, or 0.
-inline uintptr_t Find(const char* pattern)
+// Every match of an IDA-style pattern ("48 8B ? ?", first byte not a
+// wildcard) in ZBrush's code, up to max of them.
+inline std::vector<uintptr_t> FindAll(const char* pattern, size_t max = 4096)
 {
 	unsigned char bytes[64];
 	bool any[64];
@@ -83,30 +94,55 @@ inline uintptr_t Find(const char* pattern)
 		bytes[n++] = static_cast<unsigned char>(strtoul(p, nullptr, 16));
 		p += 2;
 	}
+	std::vector<uintptr_t> out;
 	const State& s = S();
-	for (uintptr_t a = s.lo; a < s.hi;) {
+	if (!n || any[0])
+		return out;
+	for (uintptr_t a = s.codeLo; a < s.codeHi && out.size() < max;) {
 		MEMORY_BASIC_INFORMATION m;
 		if (VirtualQuery(reinterpret_cast<void*>(a), &m, sizeof m) != sizeof m)
 			break;
-		const uintptr_t end = std::min<uintptr_t>(s.hi, reinterpret_cast<uintptr_t>(m.BaseAddress) + m.RegionSize);
+		const uintptr_t end = std::min<uintptr_t>(s.codeHi, reinterpret_cast<uintptr_t>(m.BaseAddress) + m.RegionSize);
 		const bool exec = m.State == MEM_COMMIT && (m.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) &&
 			!(m.Protect & PAGE_GUARD);
 		if (exec && end - a >= static_cast<uintptr_t>(n)) {
 			const unsigned char* b = reinterpret_cast<const unsigned char*>(a);
-			const size_t len = end - a - n + 1;
-			for (size_t i = 0; i < len; ++i) {
-				if (b[i] != bytes[0])
-					continue;
+			const unsigned char* last = b + (end - a - n);
+			for (const unsigned char* q = b; q <= last && out.size() < max;) {
+				q = static_cast<const unsigned char*>(memchr(q, bytes[0], static_cast<size_t>(last - q) + 1));
+				if (!q)
+					break;
 				int k = 1;
-				while (k < n && (any[k] || b[i + k] == bytes[k]))
+				while (k < n && (any[k] || q[k] == bytes[k]))
 					++k;
 				if (k == n)
-					return a + i;
+					out.push_back(reinterpret_cast<uintptr_t>(q));
+				++q;
 			}
 		}
 		a = end;
 	}
-	return 0;
+	return out;
+}
+
+// The one match of a pattern for which ok() holds, or 0 when none or more
+// than one does (an ambiguous match is never taken: on another ZBrush the
+// pattern may have come to match other code). Notes which.
+template <typename Ok>
+inline uintptr_t FindOne(const char* what, const char* pattern, Ok ok)
+{
+	State& s = S();
+	uintptr_t hit = 0;
+	int good = 0;
+	const std::vector<uintptr_t> all = FindAll(pattern);
+	for (uintptr_t a : all)
+		if (ok(a) && ++good == 1)
+			hit = a;
+	if (good != 1) {
+		s.notes += std::string(" ") + what + (good ? ": ambiguous" : all.empty() ? ": not found" : ": no match checks out") + ";";
+		return 0;
+	}
+	return hit;
 }
 
 inline uintptr_t RipTarget(uintptr_t insn, int dispAt, int insnLen)
@@ -114,6 +150,80 @@ inline uintptr_t RipTarget(uintptr_t insn, int dispAt, int insnLen)
 	int32_t d;
 	memcpy(&d, reinterpret_cast<const void*>(insn + dispAt), 4);
 	return insn + insnLen + d;
+}
+
+inline uint32_t Disp32(uintptr_t at)
+{
+	uint32_t d;
+	memcpy(&d, reinterpret_cast<const void*>(at), 4);
+	return d;
+}
+
+// A global's address: inside ZBrush's image but outside its code, 8-aligned.
+inline bool IsData(uintptr_t a)
+{
+	const State& s = S();
+	return a >= s.lo && a < s.hi && (a < s.codeLo || a >= s.codeHi) && !(a & 7);
+}
+
+// a is where a function starts, by ZBrush's function table.
+inline bool IsFuncStart(uintptr_t a)
+{
+	const State& s = S();
+	if (!s.fns || a < s.lo)
+		return false;
+	const DWORD rva = static_cast<DWORD>(a - s.lo);
+	DWORD lo = 0, hi = s.fnCount;
+	while (lo < hi) {
+		const DWORD m = (lo + hi) / 2;
+		if (rva < s.fns[m].BeginAddress)
+			hi = m;
+		else if (rva >= s.fns[m].EndAddress)
+			lo = m + 1;
+		else
+			return rva == s.fns[m].BeginAddress;
+	}
+	return false;
+}
+
+// ZBrush's code range and function table from its PE headers, and its file
+// version from its version resource.
+inline void ReadImage(HMODULE exe)
+{
+	State& s = S();
+	const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(exe);
+	const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(reinterpret_cast<const unsigned char*>(exe) + dos->e_lfanew);
+	s.lo = reinterpret_cast<uintptr_t>(exe);
+	s.hi = s.lo + nt->OptionalHeader.SizeOfImage;
+	s.codeLo = s.lo;
+	s.codeHi = s.hi;
+	const IMAGE_DATA_DIRECTORY& ex = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+	const DWORD count = ex.Size / sizeof(RUNTIME_FUNCTION);
+	if (ex.VirtualAddress && count && ex.VirtualAddress + ex.Size <= nt->OptionalHeader.SizeOfImage &&
+		Readable(reinterpret_cast<const void*>(s.lo + ex.VirtualAddress), ex.Size)) {
+		const auto* f = reinterpret_cast<const RUNTIME_FUNCTION*>(s.lo + ex.VirtualAddress);
+		if (f[0].BeginAddress < f[count - 1].EndAddress && f[count - 1].EndAddress <= nt->OptionalHeader.SizeOfImage) {
+			s.fns = f;
+			s.fnCount = count;
+			s.codeLo = s.lo + f[0].BeginAddress;
+			s.codeHi = s.lo + f[count - 1].EndAddress;
+		}
+	}
+	s.version = "unknown";
+	if (HRSRC r = FindResourceW(exe, MAKEINTRESOURCEW(1), MAKEINTRESOURCEW(16))) {  // RT_VERSION
+		const DWORD size = SizeofResource(exe, r);
+		const unsigned char* p = static_cast<const unsigned char*>(LockResource(LoadResource(exe, r)));
+		for (DWORD i = 0; p && i + 52 <= size; i += 4) {
+			DWORD sig, ms, ls;
+			memcpy(&sig, p + i, 4);
+			if (sig != 0xFEEF04BD)
+				continue;
+			memcpy(&ms, p + i + 8, 4);
+			memcpy(&ls, p + i + 12, 4);
+			s.version = std::to_string(ms >> 16) + "." + std::to_string(ms & 0xFFFF) + "." + std::to_string(ls >> 16) + "." + std::to_string(ls & 0xFFFF);
+			break;
+		}
+	}
 }
 
 template <typename T>
@@ -220,7 +330,7 @@ inline bool View(ViewMap& v)
 	const uintptr_t d = Doc();
 	uintptr_t vw = 0;
 	float f[16];
-	if (!d || !Get(d + 792, vw) || !vw)
+	if (!d || !Get(d + S().oDocView, vw) || !vw)
 		return false;
 	float rect[4], size[2], zoom, org[2];
 	if (!Get(vw + 0x90, rect) || !Get(vw + 0x150, size) || !Get(vw + 0x160, f) || !Get(vw + 0x168, zoom) || !Get(vw + 0x16C, org))
@@ -292,7 +402,8 @@ inline bool Camera(double pos[3], double scale[3], double rot[9])
 {
 	const uintptr_t d = Doc();
 	float p[3], s[3], m[9];
-	if (!d || !Get(d + 0x858, p) || !Get(d + 0x870, s) || !Get(d + 0x8B0, m))
+	const State& st = S();
+	if (!d || !Get(d + st.oCamPos, p) || !Get(d + st.oCamScale, s) || !Get(d + 0x8B0, m))
 		return false;
 	for (int k = 0; k < 3; ++k) {
 		pos[k] = p[k];
@@ -328,50 +439,88 @@ inline bool Projection(bool& persp, double& eye)
 inline bool Resolve()
 {
 	State& s = S();
-	if (s.tried)
+	if (s.tried) {
+		// Found, but not yet readable (the menu bar's call comes as ZBrush
+		// starts, maybe before its document is set up): checked again.
+		if (!s.ok && s.docGlobal && s.winGlobal && s.projGlobal) {
+			s.ok = true;
+			Img w;
+			ViewMap v;
+			s.ok = Doc() && Window(w) && View(v);
+		}
 		return s.ok;
+	}
 	s.tried = true;
-	const HMODULE exe = GetModuleHandleW(nullptr);
-	const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(exe);
-	const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(reinterpret_cast<const unsigned char*>(exe) + dos->e_lfanew);
-	s.lo = reinterpret_cast<uintptr_t>(exe);
-	s.hi = s.lo + nt->OptionalHeader.SizeOfImage;
+	ReadImage(GetModuleHandleW(nullptr));
+	// Each pattern counts only where what it means checks out: a global it
+	// loads lies in ZBrush's data, a function starts where ZBrush's function
+	// table says one does. A pattern with no such match, or more than one,
+	// is not used (see FindOne).
 	// TransformGet's handler: lea r14,[..]; mov rax,[g_ZDocument]; xorps xmm0,xmm0
-	const uintptr_t a = Find("4C 8D 35 ? ? ? ? 48 8B 05 ? ? ? ? 0F 57 C0");
+	const uintptr_t a = FindOne("document", "4C 8D 35 ? ? ? ? 48 8B 05 ? ? ? ? 0F 57 C0", [](uintptr_t t) { return IsData(RipTarget(t + 7, 3, 7)); });
 	// mov rcx,[g_WindowImage]; mov rdx,rdi; call ..; add rdi,10h
-	const uintptr_t b = Find("48 8B 0D ? ? ? ? 48 8B D7 E8 ? ? ? ? 48 83 C7 10");
+	const uintptr_t b = FindOne("window image", "48 8B 0D ? ? ? ? 48 8B D7 E8 ? ? ? ? 48 83 C7 10", [](uintptr_t t) { return IsData(RipTarget(t, 3, 7)); });
 	// lea rdx,[g_ProjRecord]; mov r8d,168h; (its copy)
-	const uintptr_t c = Find("48 8D 15 ? ? ? ? 41 B8 68 01 00 00 89 05 ? ? ? ? 48 8D 0D ? ? ? ? E8");
+	const uintptr_t c = FindOne("projection", "48 8D 15 ? ? ? ? 41 B8 68 01 00 00 89 05 ? ? ? ? 48 8D 0D ? ? ? ? E8",
+		[](uintptr_t t) { return IsData(RipTarget(t, 3, 7)); });
+	// The menu bar (IPalette's handler, sub_1403D0D70: mov rdx,[menu bar];
+	// lea r9,[r14+1Ch]; mov byte [rsp+28h],1) and the routine IHide calls to
+	// lay a window's items out again (sub_141452C20: calls the window's
+	// virtual 2A0h first). Optional, and wanted even where the overlay can't
+	// run. The routine is called, not just read: it must start a function by
+	// ZBrush's function table.
+	if (const uintptr_t t = FindOne("menu bar", "48 8B 15 ? ? ? ? 4D 8D 4E 1C C6 44 24 28 01", [](uintptr_t t) { return IsData(RipTarget(t, 3, 7)); }))
+		s.menuBarGlobal = RipTarget(t, 3, 7);
+	s.layoutFn = FindOne("menu bar layout", "48 89 5C 24 ? 57 48 83 EC 20 48 8B 01 48 8B F9 FF 90 A0 02 00 00 41 B0 01", [](uintptr_t t) { return IsFuncStart(t); });
 	if (!a || !b || !c) {
-		s.why = std::string("signature not found:") + (a ? "" : " document") + (b ? "" : " window image") + (c ? "" : " projection");
+		s.why = "ZBrush " + s.version + " is not one Jef can read:" + s.notes;
 		return false;
 	}
 	s.docGlobal = RipTarget(a + 7, 3, 7);
 	s.winGlobal = RipTarget(b, 3, 7);
 	s.projGlobal = RipTarget(c, 3, 7);
+	// Field offsets, read from ZBrush's instructions that use them, each
+	// checked by what else those instructions do.
+	// The view: mov rdx,[g_ZDocument]; mov rcx,[rdx+view]; mov eax,[rcx+..].
+	const uintptr_t doc = s.docGlobal;
+	if (const uintptr_t t = FindOne("view offset", "48 8B 15 ? ? ? ? 48 8B 8A ? ? ? ? 8B 81", [doc](uintptr_t t) {
+			const uint32_t o = Disp32(t + 10);
+			return RipTarget(t, 3, 7) == doc && o >= 0x100 && o < 0x10000 && !(o & 7);
+		}))
+		s.oDocView = Disp32(t + 10);
+	// The camera's position and scale, each read as x, y, z: mov rax,
+	// [g_ZDocument]; movss xmm0,[rax+o]; movss [rsp+..],xmm0; movss xmm1,
+	// [rax+o+4]; movss [rsp+..],xmm1; (xorps xmm1,xmm1 before the scale's z)
+	// movss xmm0,[rax+o+8].
+	auto xyz = [doc](uintptr_t t, int zAt) {
+		const uint32_t o = Disp32(t + 11);
+		return RipTarget(t, 3, 7) == doc && o >= 0x100 && o < 0x10000 && Disp32(t + 25) == o + 4 && Disp32(t + zAt) == o + 8;
+	};
+	if (const uintptr_t t = FindOne("camera position offset",
+			"48 8B 05 ? ? ? ? F3 0F 10 80 ? ? ? ? F3 0F 11 44 24 ? F3 0F 10 88 ? ? ? ? F3 0F 11 4C 24 ? F3 0F 10 80 ? ? ? ? EB",
+			[&](uintptr_t t) { return xyz(t, 39); }))
+		s.oCamPos = Disp32(t + 11);
+	if (const uintptr_t t = FindOne("camera scale offset",
+			"48 8B 05 ? ? ? ? F3 0F 10 80 ? ? ? ? F3 0F 11 44 24 ? F3 0F 10 88 ? ? ? ? F3 0F 11 4C 24 ? 0F 57 C9 F3 0F 10 80",
+			[&](uintptr_t t) { return xyz(t, 42); }))
+		s.oCamScale = Disp32(t + 11);
 	// The Thumbnail View's rectangle (sub_1414A2780): mov rcx,[interface
 	// items]; mov rax,[rcx+8400h]; test rax,rax, and mov rax,[..]; xorps
 	// xmm1,xmm1; mov rcx,[rax+38h]; mov eax,[rcx+70h]. Optional.
-	if (const uintptr_t t = Find("48 8B 0D ? ? ? ? 48 8B 81 00 84 00 00 48 85 C0"))
+	if (const uintptr_t t = FindOne("interface items", "48 8B 0D ? ? ? ? 48 8B 81 00 84 00 00 48 85 C0", [](uintptr_t t) { return IsData(RipTarget(t, 3, 7)); }))
 		s.uiGlobal = RipTarget(t, 3, 7);
-	if (const uintptr_t t = Find("48 8B 05 ? ? ? ? 0F 57 C9 48 8B 48 38 8B 41 70"))
+	if (const uintptr_t t = FindOne("thumbnail mode", "48 8B 05 ? ? ? ? 0F 57 C9 48 8B 48 38 8B 41 70", [](uintptr_t t) { return IsData(RipTarget(t, 3, 7)); }))
 		s.thumbOffGlobal = RipTarget(t, 3, 7);
 	// The thumbnail's image, which ZBrush copies into its rectangle
 	// (sub_1414A25C0: mov qword [image],0; mov r9b,1). Optional.
-	if (const uintptr_t t = Find("48 C7 05 ? ? ? ? 00 00 00 00 41 B1 01"))
+	if (const uintptr_t t = FindOne("thumbnail image", "48 C7 05 ? ? ? ? 00 00 00 00 41 B1 01", [](uintptr_t t) { return IsData(RipTarget(t, 3, 11)); }))
 		s.thumbImgGlobal = RipTarget(t, 3, 11);
-	// The menu bar (IPalette's handler, sub_1403D0D70: mov rdx,[menu bar];
-	// lea r9,[r14+1Ch]; mov byte [rsp+28h],1) and the routine IHide calls to
-	// lay a window's items out again (sub_141452C20). Optional.
-	if (const uintptr_t t = Find("48 8B 15 ? ? ? ? 4D 8D 4E 1C C6 44 24 28 01"))
-		s.menuBarGlobal = RipTarget(t, 3, 7);
-	s.layoutFn = Find("48 89 5C 24 ? 57 48 83 EC 20 48 8B 01 48 8B F9 FF 90 A0 02 00 00 41 B0 01");
 	s.ok = true;
 	Img w;
 	ViewMap v;
 	if (!Doc() || !Window(w) || !View(v)) {
 		s.ok = false;
-		s.why = "found, but the document, window image or view do not read as expected";
+		s.why = "ZBrush " + s.version + ": found, but the document, window image or view do not read as expected;" + s.notes;
 		return false;
 	}
 	return true;
