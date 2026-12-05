@@ -222,7 +222,7 @@ ZFUNC RSAnchorGet(char* text, double, char*, int, char*, int, char**)
 
 // The DLL's build number, so the script can tell when ZBrush still has an
 // older DLL loaded (the overlay keeps it loaded until ZBrush closes).
-static const int kDllBuild = 256;
+static const int kDllBuild = 257;
 
 ZFUNC RSVersion(char*, double, char*, int, char*, int, char**)
 {
@@ -4588,11 +4588,25 @@ static void ComposeRows(const unsigned char* src, int srcStride, int wx0, int wy
 			const int dx = dxOf[x - x0];
 			const uint32_t w = s[x - wx0], c = sh[dx];
 			bool canvas = ((w ^ c) & 0xFFFFFFu) == 0;
-			if (!canvas && !exact && loose) {
-				int most = 0;
-				for (int k = 0; k < 24; k += 8)
-					most = std::max(most, abs(static_cast<int>(w >> k & 255) - static_cast<int>(c >> k & 255)));
-				canvas = most <= 40;
+			// Scaled (zoom not 1): ZBrush's own resampling may round a pixel
+			// to its neighbour, or average a few: near any of the shaded
+			// pixels round the one it maps to is the canvas. What ZBrush
+			// draws over the canvas is far from all of them.
+			for (int ny = -1; !canvas && !exact && ny <= 1; ++ny) {
+				const int sy = dy + ny;
+				if (sy < 0 || sy >= f.shaded.h)
+					continue;
+				const uint32_t* shr = f.shaded.Row32(sy);
+				for (int nx = -1; !canvas && nx <= 1; ++nx) {
+					const int sx = dx + nx;
+					if (sx < 0 || sx >= f.shaded.w)
+						continue;
+					const uint32_t cn = shr[sx];
+					int most = 0;
+					for (int k = 0; k < 24; k += 8)
+						most = std::max(most, abs(static_cast<int>(w >> k & 255) - static_cast<int>(cn >> k & 255)));
+					canvas = most <= (loose ? 40 : 12);
+				}
 			}
 			const int xo = x - f.ox;
 			const unsigned char kind = !canvas ? 128 : z[dx] >= f.empty ? 255 : 0;
