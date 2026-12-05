@@ -140,8 +140,9 @@ fixed addresses: it finds ZBrush's data by patterns in ZBrush's own code
 as its function table describes it. A pattern counts only where what it
 means checks out (a global it loads lies in ZBrush's data; a function it
 calls starts where ZBrush's function table says a function does; three
-reads of x, y and z are 4 bytes apart). A pattern with no such match, or
-more than one, is not used. Some field offsets (the view, the camera's
+reads of x, y and z are 4 bytes apart). A pattern is used only when every
+match that checks out gives the same answer; if none does, or they
+disagree, it is not used. Some field offsets (the view, the camera's
 position and scale) are read from the instructions that use them; the
 rest are 2023.1.1's, and Jef checks that what it reads through them is
 sane before using it.

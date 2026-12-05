@@ -125,24 +125,30 @@ inline std::vector<uintptr_t> FindAll(const char* pattern, size_t max = 4096)
 	return out;
 }
 
-// The one match of a pattern for which ok() holds, or 0 when none or more
-// than one does (an ambiguous match is never taken: on another ZBrush the
-// pattern may have come to match other code). Notes which.
-template <typename Ok>
-inline uintptr_t FindOne(const char* what, const char* pattern, Ok ok)
+// What a pattern resolves to: get(match) for each match (0 where what the
+// match means does not check out), when every match that checks out gives
+// the same answer (several places in ZBrush may load the same global). 0
+// when none checks out or they disagree (never a guess: on another ZBrush
+// the pattern may have come to match other code). Notes which.
+template <typename Get>
+inline uintptr_t FindOne(const char* what, const char* pattern, Get get)
 {
 	State& s = S();
-	uintptr_t hit = 0;
-	int good = 0;
+	uintptr_t value = 0;
+	bool clash = false;
 	const std::vector<uintptr_t> all = FindAll(pattern);
-	for (uintptr_t a : all)
-		if (ok(a) && ++good == 1)
-			hit = a;
-	if (good != 1) {
-		s.notes += std::string(" ") + what + (good ? ": ambiguous" : all.empty() ? ": not found" : ": no match checks out") + ";";
+	for (uintptr_t a : all) {
+		const uintptr_t v = get(a);
+		if (!v)
+			continue;
+		clash = clash || (value && v != value);
+		value = value ? value : v;
+	}
+	if (!value || clash) {
+		s.notes += std::string(" ") + what + (clash ? ": matches disagree" : all.empty() ? ": not found" : ": no match checks out") + ";";
 		return 0;
 	}
-	return hit;
+	return value;
 }
 
 inline uintptr_t RipTarget(uintptr_t insn, int dispAt, int insnLen)
@@ -454,67 +460,65 @@ inline bool Resolve()
 	ReadImage(GetModuleHandleW(nullptr));
 	// Each pattern counts only where what it means checks out: a global it
 	// loads lies in ZBrush's data, a function starts where ZBrush's function
-	// table says one does. A pattern with no such match, or more than one,
-	// is not used (see FindOne).
+	// table says one does. A pattern whose matches disagree, or with none
+	// that checks out, is not used (see FindOne).
+	auto data = [](uintptr_t g) { return IsData(g) ? g : 0; };
 	// TransformGet's handler: lea r14,[..]; mov rax,[g_ZDocument]; xorps xmm0,xmm0
-	const uintptr_t a = FindOne("document", "4C 8D 35 ? ? ? ? 48 8B 05 ? ? ? ? 0F 57 C0", [](uintptr_t t) { return IsData(RipTarget(t + 7, 3, 7)); });
+	const uintptr_t a = FindOne("document", "4C 8D 35 ? ? ? ? 48 8B 05 ? ? ? ? 0F 57 C0", [&](uintptr_t t) { return data(RipTarget(t + 7, 3, 7)); });
 	// mov rcx,[g_WindowImage]; mov rdx,rdi; call ..; add rdi,10h
-	const uintptr_t b = FindOne("window image", "48 8B 0D ? ? ? ? 48 8B D7 E8 ? ? ? ? 48 83 C7 10", [](uintptr_t t) { return IsData(RipTarget(t, 3, 7)); });
-	// lea rdx,[g_ProjRecord]; mov r8d,168h; (its copy)
+	const uintptr_t b = FindOne("window image", "48 8B 0D ? ? ? ? 48 8B D7 E8 ? ? ? ? 48 83 C7 10", [&](uintptr_t t) { return data(RipTarget(t, 3, 7)); });
+	// lea rdx,[g_ProjRecord]; mov r8d,168h; (copied out in three places)
 	const uintptr_t c = FindOne("projection", "48 8D 15 ? ? ? ? 41 B8 68 01 00 00 89 05 ? ? ? ? 48 8D 0D ? ? ? ? E8",
-		[](uintptr_t t) { return IsData(RipTarget(t, 3, 7)); });
+		[&](uintptr_t t) { return data(RipTarget(t, 3, 7)); });
 	// The menu bar (IPalette's handler, sub_1403D0D70: mov rdx,[menu bar];
 	// lea r9,[r14+1Ch]; mov byte [rsp+28h],1) and the routine IHide calls to
 	// lay a window's items out again (sub_141452C20: calls the window's
 	// virtual 2A0h first). Optional, and wanted even where the overlay can't
 	// run. The routine is called, not just read: it must start a function by
 	// ZBrush's function table.
-	if (const uintptr_t t = FindOne("menu bar", "48 8B 15 ? ? ? ? 4D 8D 4E 1C C6 44 24 28 01", [](uintptr_t t) { return IsData(RipTarget(t, 3, 7)); }))
-		s.menuBarGlobal = RipTarget(t, 3, 7);
-	s.layoutFn = FindOne("menu bar layout", "48 89 5C 24 ? 57 48 83 EC 20 48 8B 01 48 8B F9 FF 90 A0 02 00 00 41 B0 01", [](uintptr_t t) { return IsFuncStart(t); });
+	s.menuBarGlobal = FindOne("menu bar", "48 8B 15 ? ? ? ? 4D 8D 4E 1C C6 44 24 28 01", [&](uintptr_t t) { return data(RipTarget(t, 3, 7)); });
+	s.layoutFn = FindOne("menu bar layout", "48 89 5C 24 ? 57 48 83 EC 20 48 8B 01 48 8B F9 FF 90 A0 02 00 00 41 B0 01",
+		[](uintptr_t t) { return IsFuncStart(t) ? t : 0; });
 	if (!a || !b || !c) {
 		s.why = "ZBrush " + s.version + " is not one Jef can read:" + s.notes;
 		return false;
 	}
-	s.docGlobal = RipTarget(a + 7, 3, 7);
-	s.winGlobal = RipTarget(b, 3, 7);
-	s.projGlobal = RipTarget(c, 3, 7);
+	s.docGlobal = a;
+	s.winGlobal = b;
+	s.projGlobal = c;
 	// Field offsets, read from ZBrush's instructions that use them, each
 	// checked by what else those instructions do.
 	// The view: mov rdx,[g_ZDocument]; mov rcx,[rdx+view]; mov eax,[rcx+..].
 	const uintptr_t doc = s.docGlobal;
-	if (const uintptr_t t = FindOne("view offset", "48 8B 15 ? ? ? ? 48 8B 8A ? ? ? ? 8B 81", [doc](uintptr_t t) {
+	if (const uintptr_t o = FindOne("view offset", "48 8B 15 ? ? ? ? 48 8B 8A ? ? ? ? 8B 81", [doc](uintptr_t t) -> uintptr_t {
 			const uint32_t o = Disp32(t + 10);
-			return RipTarget(t, 3, 7) == doc && o >= 0x100 && o < 0x10000 && !(o & 7);
+			return RipTarget(t, 3, 7) == doc && o >= 0x100 && o < 0x10000 && !(o & 7) ? o : 0;
 		}))
-		s.oDocView = Disp32(t + 10);
+		s.oDocView = static_cast<uint32_t>(o);
 	// The camera's position and scale, each read as x, y, z: mov rax,
 	// [g_ZDocument]; movss xmm0,[rax+o]; movss [rsp+..],xmm0; movss xmm1,
 	// [rax+o+4]; movss [rsp+..],xmm1; (xorps xmm1,xmm1 before the scale's z)
 	// movss xmm0,[rax+o+8].
-	auto xyz = [doc](uintptr_t t, int zAt) {
+	auto xyz = [doc](uintptr_t t, int zAt) -> uintptr_t {
 		const uint32_t o = Disp32(t + 11);
-		return RipTarget(t, 3, 7) == doc && o >= 0x100 && o < 0x10000 && Disp32(t + 25) == o + 4 && Disp32(t + zAt) == o + 8;
+		return RipTarget(t, 3, 7) == doc && o >= 0x100 && o < 0x10000 && Disp32(t + 25) == o + 4 && Disp32(t + zAt) == o + 8 ? o : 0;
 	};
-	if (const uintptr_t t = FindOne("camera position offset",
+	if (const uintptr_t o = FindOne("camera position offset",
 			"48 8B 05 ? ? ? ? F3 0F 10 80 ? ? ? ? F3 0F 11 44 24 ? F3 0F 10 88 ? ? ? ? F3 0F 11 4C 24 ? F3 0F 10 80 ? ? ? ? EB",
 			[&](uintptr_t t) { return xyz(t, 39); }))
-		s.oCamPos = Disp32(t + 11);
-	if (const uintptr_t t = FindOne("camera scale offset",
+		s.oCamPos = static_cast<uint32_t>(o);
+	if (const uintptr_t o = FindOne("camera scale offset",
 			"48 8B 05 ? ? ? ? F3 0F 10 80 ? ? ? ? F3 0F 11 44 24 ? F3 0F 10 88 ? ? ? ? F3 0F 11 4C 24 ? 0F 57 C9 F3 0F 10 80",
 			[&](uintptr_t t) { return xyz(t, 42); }))
-		s.oCamScale = Disp32(t + 11);
+		s.oCamScale = static_cast<uint32_t>(o);
 	// The Thumbnail View's rectangle (sub_1414A2780): mov rcx,[interface
 	// items]; mov rax,[rcx+8400h]; test rax,rax, and mov rax,[..]; xorps
 	// xmm1,xmm1; mov rcx,[rax+38h]; mov eax,[rcx+70h]. Optional.
-	if (const uintptr_t t = FindOne("interface items", "48 8B 0D ? ? ? ? 48 8B 81 00 84 00 00 48 85 C0", [](uintptr_t t) { return IsData(RipTarget(t, 3, 7)); }))
-		s.uiGlobal = RipTarget(t, 3, 7);
-	if (const uintptr_t t = FindOne("thumbnail mode", "48 8B 05 ? ? ? ? 0F 57 C9 48 8B 48 38 8B 41 70", [](uintptr_t t) { return IsData(RipTarget(t, 3, 7)); }))
-		s.thumbOffGlobal = RipTarget(t, 3, 7);
+	s.uiGlobal = FindOne("interface items", "48 8B 0D ? ? ? ? 48 8B 81 00 84 00 00 48 85 C0", [&](uintptr_t t) { return data(RipTarget(t, 3, 7)); });
+	s.thumbOffGlobal = FindOne("thumbnail mode", "48 8B 05 ? ? ? ? 0F 57 C9 48 8B 48 38 8B 41 70", [&](uintptr_t t) { return data(RipTarget(t, 3, 7)); });
 	// The thumbnail's image, which ZBrush copies into its rectangle
 	// (sub_1414A25C0: mov qword [image],0; mov r9b,1). Optional.
-	if (const uintptr_t t = FindOne("thumbnail image", "48 C7 05 ? ? ? ? 00 00 00 00 41 B1 01", [](uintptr_t t) { return IsData(RipTarget(t, 3, 11)); }))
-		s.thumbImgGlobal = RipTarget(t, 3, 11);
+	s.thumbImgGlobal = FindOne("thumbnail image", "48 C7 05 ? ? ? ? 00 00 00 00 41 B1 01", [&](uintptr_t t) { return data(RipTarget(t, 3, 11)); });
 	s.ok = true;
 	Img w;
 	ViewMap v;
