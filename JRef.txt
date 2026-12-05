@@ -9,7 +9,7 @@
 // next to it, and JRef copies JRef.zsc into ZBrush's ZStartup\ZPlugs64 folder
 // (as ZZ_JRef.zsc, so it loads after the other plugins)
 // and JRef_Data into a folder there; JRef then loads every time ZBrush
-// starts, in ZPlugin > JRef. Where JRef_Data cannot be written, the DLL writes its frames,
+// starts, as the Jef menu. Where JRef_Data cannot be written, the DLL writes its frames,
 // log and settings to C:\Users\Public\Documents\JRef instead.
 //
 // A project's views, outlines and settings live in a JRef folder next to the
@@ -23,9 +23,9 @@
 [IConfig, 2022]
 [IShowActions, 0]
 
-[VarDef, zrsBuild, "build 264"]
+[VarDef, zrsBuild, "build 265"]
 [VarDef, zrsDll, "JRef_Data\JRef64.dll"]
-[VarDef, zrsDllBuild, 264]
+[VarDef, zrsDllBuild, 265]
 [VarDef, zrsPx, 0]
 [VarDef, zrsPy, 0]
 [VarDef, zrsPz, 0]
@@ -124,7 +124,7 @@
 [RoutineDef, ZRSCheckDll,
 	[VarSet, zrsTick, [FileExecute, zrsDll, "RSVersion"]]
 	[If, zrsTick != zrsDllBuild,
-		[FileExecute, zrsDll, "RSStatus", [StrMerge, "~JRef: the helper DLL is build ", zrsTick, ", this plugin needs ", zrsDllBuild, ". Restart ZBrush."]]
+		[FileExecute, zrsDll, "RSStatus", [StrMerge, "~Jef: the helper DLL is build ", zrsTick, ", this plugin needs ", zrsDllBuild, ". Restart ZBrush."]]
 	]
 ]
 
@@ -148,11 +148,11 @@
 
 // Sends the Gamma and Saturation sliders to the DLL (in percent).
 [RoutineDef, ZRSLevels,
-	[VarSet, zrsTick, [IGet, "ZPlugin:JRef:Image:Gamma"] * 100 + 0.5]
+	[VarSet, zrsTick, [IGet, "Jef:Image:Gamma"] * 100 + 0.5]
 	[FileExecute, zrsDll, "RSDisplay", [StrMerge, "gamma ", zrsTick]]
-	[VarSet, zrsTick, [IGet, "ZPlugin:JRef:Image:Saturation"] + 0.5]
+	[VarSet, zrsTick, [IGet, "Jef:Image:Saturation"] + 0.5]
 	[FileExecute, zrsDll, "RSDisplay", [StrMerge, "sat ", zrsTick]]
-	[VarSet, zrsTick, [IGet, "ZPlugin:JRef:Image:Model Opacity"] * 100 + 0.5]
+	[VarSet, zrsTick, [IGet, "Jef:Image:Model Opacity"] * 100 + 0.5]
 	[FileExecute, zrsDll, "RSDisplay", [StrMerge, "modelop ", zrsTick]]
 ]
 
@@ -167,12 +167,12 @@
 	[VarSet, zrsOk, 1]
 	[If, [IGet, Transform:Edit] == 0,
 		[VarSet, zrsOk, 0]
-		[FileExecute, zrsDll, "RSStatus", "~JRef: put the model in Edit mode first."]
+		[FileExecute, zrsDll, "RSStatus", "~Jef: put the model in Edit mode first."]
 	]
 	[If, zrsOk,
 		[If, [FileExecute, zrsDll, "RSOverlayInfo", "4"] != 1,
 			[VarSet, zrsOk, 0]
-			[FileExecute, zrsDll, "RSStatus", "~JRef: press Overlay first."]
+			[FileExecute, zrsDll, "RSStatus", "~Jef: press Overlay first."]
 		]
 	]
 	[FileExecute, zrsDll, "RSLog", [StrMerge, "load: edit mode and overlay ok ", zrsOk]]
@@ -194,7 +194,7 @@
 		[FileExecute, zrsDll, "RSViewPrep", zrsArgs]
 		[VarSet, zrsResult, [FileExecute, zrsDll, "RSViewImage", zrsFile]]
 		[FileExecute, zrsDll, "RSLog", [StrMerge, "load: result ", zrsResult, ", rotation ", zrsRot, ", rotation found ", [FileExecute, zrsDll, "RSOverlayInfo", "39"]]]
-		[If, zrsResult < 1, [FileExecute, zrsDll, "RSStatus", [StrMerge, "~JRef: could not read that image (", zrsResult, ")."]]]
+		[If, zrsResult < 1, [FileExecute, zrsDll, "RSStatus", [StrMerge, "~Jef: could not read that image (", zrsResult, ")."]]]
 	]
 ]
 
@@ -250,13 +250,13 @@
 // with zrsBusy set (setting a slider runs its command).
 [RoutineDef, ZRSImageSliders,
 	[VarSet, zrsTick, [FileExecute, zrsDll, "RSImage", "width"]]
-	[If, zrsTick > 0, [ISet, "ZPlugin:JRef:Image:Placement:Width", zrsTick]]
+	[If, zrsTick > 0, [ISet, "Jef:Image:Placement:Width", zrsTick]]
 	[VarSet, zrsTick, [FileExecute, zrsDll, "RSImage", "height"]]
-	[If, zrsTick > 0, [ISet, "ZPlugin:JRef:Image:Placement:Height", zrsTick]]
+	[If, zrsTick > 0, [ISet, "Jef:Image:Placement:Height", zrsTick]]
 	[If, [FileExecute, zrsDll, "RSImage", "width"] > 0,
-		[ISet, "ZPlugin:JRef:Image:Placement:Turn", [FileExecute, zrsDll, "RSImage", "turn"]]
-		[ISet, "ZPlugin:JRef:Image:Placement:X", [FileExecute, zrsDll, "RSImage", "x"]]
-		[ISet, "ZPlugin:JRef:Image:Placement:Y", [FileExecute, zrsDll, "RSImage", "y"]]
+		[ISet, "Jef:Image:Placement:Turn", [FileExecute, zrsDll, "RSImage", "turn"]]
+		[ISet, "Jef:Image:Placement:X", [FileExecute, zrsDll, "RSImage", "x"]]
+		[ISet, "Jef:Image:Placement:Y", [FileExecute, zrsDll, "RSImage", "y"]]
 	]
 ]
 
@@ -268,50 +268,50 @@
 	[VarSet, zrsOk, [FileExecute, zrsDll, "RSIsOn", "overlay"]]
 	[VarSet, zrsB, zrsOk * [FileExecute, zrsDll, "RSIsOn", "pureref"]]
 	[If, zrsOk,
-		[IShow, "ZPlugin:JRef:Overlay Off"]
-		[IShow, "ZPlugin:JRef:Classic Mode"]
-		[IShow, "ZPlugin:JRef:|"]
-		[IShow, "ZPlugin:JRef:PureRef Mode"]
-		[IShow, "ZPlugin:JRef:Reset"]
-		[IShow, "ZPlugin:JRef:Auto Persp"]
-		[IShow, "ZPlugin:JRef:Views"]
-		[IShow, "ZPlugin:JRef:Image"]
+		[IShow, "Jef:Overlay Off"]
+		[IShow, "Jef:Classic Mode"]
+		[IShow, "Jef:|"]
+		[IShow, "Jef:PureRef Mode"]
+		[IShow, "Jef:Reset"]
+		[IShow, "Jef:Auto Persp"]
+		[IShow, "Jef:Views"]
+		[IShow, "Jef:Image"]
 		,
-		[IHide, "ZPlugin:JRef:Overlay Off"]
-		[IHide, "ZPlugin:JRef:Classic Mode"]
-		[IHide, "ZPlugin:JRef:|"]
-		[IHide, "ZPlugin:JRef:PureRef Mode"]
-		[IHide, "ZPlugin:JRef:Reset"]
-		[IHide, "ZPlugin:JRef:Auto Persp"]
-		[IHide, "ZPlugin:JRef:Views"]
-		[IHide, "ZPlugin:JRef:Image"]
+		[IHide, "Jef:Overlay Off"]
+		[IHide, "Jef:Classic Mode"]
+		[IHide, "Jef:|"]
+		[IHide, "Jef:PureRef Mode"]
+		[IHide, "Jef:Reset"]
+		[IHide, "Jef:Auto Persp"]
+		[IHide, "Jef:Views"]
+		[IHide, "Jef:Image"]
 	]
 	[If, zrsB,
-		[IShow, "ZPlugin:JRef:Swap Side"]
-		[IShow, "ZPlugin:JRef:Multiview"]
-		[IShow, "ZPlugin:JRef:Upper Image"]
-		[IShow, "ZPlugin:JRef:Lower Image"]
+		[IShow, "Jef:Swap Side"]
+		[IShow, "Jef:Multiview"]
+		[IShow, "Jef:Upper Image"]
+		[IShow, "Jef:Lower Image"]
 		,
-		[IHide, "ZPlugin:JRef:Swap Side"]
-		[IHide, "ZPlugin:JRef:Multiview"]
-		[IHide, "ZPlugin:JRef:Upper Image"]
-		[IHide, "ZPlugin:JRef:Lower Image"]
+		[IHide, "Jef:Swap Side"]
+		[IHide, "Jef:Multiview"]
+		[IHide, "Jef:Upper Image"]
+		[IHide, "Jef:Lower Image"]
 	]
 	// Adjust Image works only in Classic Mode.
 	[If, zrsB,
-		[IHide, "ZPlugin:JRef:Image:Adjust Image"]
-		[IHide, "ZPlugin:JRef:Image:Auto Fit to Model"]
+		[IHide, "Jef:Image:Adjust Image"]
+		[IHide, "Jef:Image:Auto Fit to Model"]
 		,
-		[IShow, "ZPlugin:JRef:Image:Adjust Image"]
-		[IShow, "ZPlugin:JRef:Image:Auto Fit to Model"]
+		[IShow, "Jef:Image:Adjust Image"]
+		[IShow, "Jef:Image:Auto Fit to Model"]
 	]
 	// A view's trash can shows only while it has an image.
-	[If, [FileExecute, zrsDll, "RSViewUsed", "0"], [IShow, "ZPlugin:JRef:Views:Remove Front"], [IHide, "ZPlugin:JRef:Views:Remove Front"]]
-	[If, [FileExecute, zrsDll, "RSViewUsed", "1"], [IShow, "ZPlugin:JRef:Views:Remove Back"], [IHide, "ZPlugin:JRef:Views:Remove Back"]]
-	[If, [FileExecute, zrsDll, "RSViewUsed", "2"], [IShow, "ZPlugin:JRef:Views:Remove Right"], [IHide, "ZPlugin:JRef:Views:Remove Right"]]
-	[If, [FileExecute, zrsDll, "RSViewUsed", "3"], [IShow, "ZPlugin:JRef:Views:Remove Left"], [IHide, "ZPlugin:JRef:Views:Remove Left"]]
-	[If, [FileExecute, zrsDll, "RSViewUsed", "4"], [IShow, "ZPlugin:JRef:Views:Remove Top"], [IHide, "ZPlugin:JRef:Views:Remove Top"]]
-	[If, [FileExecute, zrsDll, "RSViewUsed", "5"], [IShow, "ZPlugin:JRef:Views:Remove Bottom"], [IHide, "ZPlugin:JRef:Views:Remove Bottom"]]
+	[If, [FileExecute, zrsDll, "RSViewUsed", "0"], [IShow, "Jef:Views:Remove Front"], [IHide, "Jef:Views:Remove Front"]]
+	[If, [FileExecute, zrsDll, "RSViewUsed", "1"], [IShow, "Jef:Views:Remove Back"], [IHide, "Jef:Views:Remove Back"]]
+	[If, [FileExecute, zrsDll, "RSViewUsed", "2"], [IShow, "Jef:Views:Remove Right"], [IHide, "Jef:Views:Remove Right"]]
+	[If, [FileExecute, zrsDll, "RSViewUsed", "3"], [IShow, "Jef:Views:Remove Left"], [IHide, "Jef:Views:Remove Left"]]
+	[If, [FileExecute, zrsDll, "RSViewUsed", "4"], [IShow, "Jef:Views:Remove Top"], [IHide, "Jef:Views:Remove Top"]]
+	[If, [FileExecute, zrsDll, "RSViewUsed", "5"], [IShow, "Jef:Views:Remove Bottom"], [IHide, "Jef:Views:Remove Bottom"]]
 ]
 
 // Lights (orange) every switch that is on in the DLL and darkens the rest.
@@ -319,34 +319,35 @@
 // then do nothing (a routine running again inside itself broke it: "The
 // number of inputs exceeds the number of inputs defined", build 108).
 [RoutineDef, ZRSLightSwitches,
-	[ISet, "ZPlugin:JRef:Overlay", [FileExecute, zrsDll, "RSIsOn", "overlay"]]
-	[ISet, "ZPlugin:JRef:Overlay Off", [FileExecute, zrsDll, "RSIsOn", "overlayoff"]]
-	[ISet, "ZPlugin:JRef:Classic Mode", [FileExecute, zrsDll, "RSIsOn", "classic"]]
-	[ISet, "ZPlugin:JRef:PureRef Mode", [FileExecute, zrsDll, "RSIsOn", "pureref"]]
-	[ISet, "ZPlugin:JRef:Auto Persp", [FileExecute, zrsDll, "RSIsOn", "autopersp"]]
-	[ISet, "ZPlugin:JRef:Multiview:Multiview", [FileExecute, zrsDll, "RSIsOn", "multi"]]
-	[ISet, "ZPlugin:JRef:Multiview:3D Auto Track", [FileExecute, zrsDll, "RSIsOn", "auto3d"]]
-	[ISet, "ZPlugin:JRef:Multiview:Symmetry", [FileExecute, zrsDll, "RSIsOn", "symmetry"]]
-	[ISet, "ZPlugin:JRef:Upper Image:Front", [FileExecute, zrsDll, "RSIsOn", "a 0"]]
-	[ISet, "ZPlugin:JRef:Upper Image:Back", [FileExecute, zrsDll, "RSIsOn", "a 1"]]
-	[ISet, "ZPlugin:JRef:Upper Image:Right", [FileExecute, zrsDll, "RSIsOn", "a 2"]]
-	[ISet, "ZPlugin:JRef:Upper Image:Left", [FileExecute, zrsDll, "RSIsOn", "a 3"]]
-	[ISet, "ZPlugin:JRef:Upper Image:Top", [FileExecute, zrsDll, "RSIsOn", "a 4"]]
-	[ISet, "ZPlugin:JRef:Upper Image:Bottom", [FileExecute, zrsDll, "RSIsOn", "a 5"]]
-	[ISet, "ZPlugin:JRef:Lower Image:Front", [FileExecute, zrsDll, "RSIsOn", "b 0"]]
-	[ISet, "ZPlugin:JRef:Lower Image:Back", [FileExecute, zrsDll, "RSIsOn", "b 1"]]
-	[ISet, "ZPlugin:JRef:Lower Image:Right", [FileExecute, zrsDll, "RSIsOn", "b 2"]]
-	[ISet, "ZPlugin:JRef:Lower Image:Left", [FileExecute, zrsDll, "RSIsOn", "b 3"]]
-	[ISet, "ZPlugin:JRef:Lower Image:Top", [FileExecute, zrsDll, "RSIsOn", "b 4"]]
-	[ISet, "ZPlugin:JRef:Lower Image:Bottom", [FileExecute, zrsDll, "RSIsOn", "b 5"]]
+	[ISet, "Jef:Overlay", [FileExecute, zrsDll, "RSIsOn", "overlay"]]
+	[ISet, "Jef:Overlay Off", [FileExecute, zrsDll, "RSIsOn", "overlayoff"]]
+	[ISet, "Jef:Classic Mode", [FileExecute, zrsDll, "RSIsOn", "classic"]]
+	[ISet, "Jef:PureRef Mode", [FileExecute, zrsDll, "RSIsOn", "pureref"]]
+	[ISet, "Jef:Auto Persp", [FileExecute, zrsDll, "RSIsOn", "autopersp"]]
+	[ISet, "Jef:Multiview:Multiview", [FileExecute, zrsDll, "RSIsOn", "multi"]]
+	[ISet, "Jef:Multiview:3D Auto Track", [FileExecute, zrsDll, "RSIsOn", "auto3d"]]
+	[ISet, "Jef:Multiview:Symmetry", [FileExecute, zrsDll, "RSIsOn", "symmetry"]]
+	[ISet, "Jef:Upper Image:Front", [FileExecute, zrsDll, "RSIsOn", "a 0"]]
+	[ISet, "Jef:Upper Image:Back", [FileExecute, zrsDll, "RSIsOn", "a 1"]]
+	[ISet, "Jef:Upper Image:Right", [FileExecute, zrsDll, "RSIsOn", "a 2"]]
+	[ISet, "Jef:Upper Image:Left", [FileExecute, zrsDll, "RSIsOn", "a 3"]]
+	[ISet, "Jef:Upper Image:Top", [FileExecute, zrsDll, "RSIsOn", "a 4"]]
+	[ISet, "Jef:Upper Image:Bottom", [FileExecute, zrsDll, "RSIsOn", "a 5"]]
+	[ISet, "Jef:Lower Image:Front", [FileExecute, zrsDll, "RSIsOn", "b 0"]]
+	[ISet, "Jef:Lower Image:Back", [FileExecute, zrsDll, "RSIsOn", "b 1"]]
+	[ISet, "Jef:Lower Image:Right", [FileExecute, zrsDll, "RSIsOn", "b 2"]]
+	[ISet, "Jef:Lower Image:Left", [FileExecute, zrsDll, "RSIsOn", "b 3"]]
+	[ISet, "Jef:Lower Image:Top", [FileExecute, zrsDll, "RSIsOn", "b 4"]]
+	[ISet, "Jef:Lower Image:Bottom", [FileExecute, zrsDll, "RSIsOn", "b 5"]]
 	[RoutineCall, ZRSImageSliders]
 	[RoutineCall, ZRSShowHide]
 ]
 
 // ---------------------------------------------------------------------------
-// Interface: ZPlugin > JRef
+// Interface: the Jef menu, in ZBrush's menu bar (which keeps its menus in
+// alphabetical order)
 // ---------------------------------------------------------------------------
-[ISubPalette, "ZPlugin:JRef"]
+[IPalette, "Jef"]
 
 // Shows the image of the view snapped to now (TransformGet's angles stand in
 // if the DLL cannot read ZBrush's rotation).
@@ -366,7 +367,7 @@
 	[RoutineCall, ZRSCheckDll]
 	[FileExecute, zrsDll, "RSOverlayStop"]
 	[If, [IGet, Transform:Edit] == 0,
-		[FileExecute, zrsDll, "RSStatus", "~JRef: put the model in Edit mode first."]
+		[FileExecute, zrsDll, "RSStatus", "~Jef: put the model in Edit mode first."]
 		,
 		[RoutineCall, ZRSRestoreBackground]
 		[TransformGet, zrsKx, zrsKy, zrsKz, zrsKsx, zrsKsy, zrsKsz, zrsKrx, zrsKry, zrsKrz]
@@ -395,12 +396,12 @@
 		[If, zrsResult > 0,
 			[RoutineCall, ZRSShowCurrentView]
 			[If, zrsAutoAnchored,
-				[FileExecute, zrsDll, "RSStatus", "~JRef: overlay on (no anchor was set: anchored at the current view)."]
+				[FileExecute, zrsDll, "RSStatus", "~Jef: overlay on (no anchor was set: anchored at the current view)."]
 				,
-				[FileExecute, zrsDll, "RSStatus", "~JRef: overlay on."]
+				[FileExecute, zrsDll, "RSStatus", "~Jef: overlay on."]
 			]
 			,
-			[FileExecute, zrsDll, "RSStatus", [StrMerge, "~JRef: the overlay could not start (", zrsResult, "): this ZBrush is not one JRef can read. Please send nav_log.txt."]]
+			[FileExecute, zrsDll, "RSStatus", [StrMerge, "~Jef: the overlay could not start (", zrsResult, "): this ZBrush is not one Jef can read. Please send nav_log.txt."]]
 		]
 	]
 ]
@@ -491,21 +492,21 @@
 			[FileExecute, zrsDll, "RSStatus", "~Adjust Image: square moves, arms scale, ring turns (Shift: steps). Ctrl+Z undoes. Esc when done."]
 			[FileExecute, zrsDll, "RSAdjust", "1"]
 			,
-			[If, zrsTick == 0, [FileExecute, zrsDll, "RSStatus", "~JRef: no reference image is showing. Snap to a view that has one."]]
-			[If, zrsTick == -2, [FileExecute, zrsDll, "RSStatus", "~JRef: Adjust Image works in Classic Mode."]]
+			[If, zrsTick == 0, [FileExecute, zrsDll, "RSStatus", "~Jef: no reference image is showing. Snap to a view that has one."]]
+			[If, zrsTick == -2, [FileExecute, zrsDll, "RSStatus", "~Jef: Adjust Image works in Classic Mode."]]
 		]
 	]
 ]
 
 // Overlay and Overlay Off: the lit one says whether the overlay is on.
-[ISwitch, "ZPlugin:JRef:Overlay", [FileExecute, zrsDll, "RSIsOn", "overlay"],
+[ISwitch, "Jef:Overlay", [FileExecute, zrsDll, "RSIsOn", "overlay"],
 	"Show the reference in a click-through window over the canvas, behind the model (lit while on). Press again to find the canvas again.",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressOverlay] [RoutineCall, ZRSAutoPersp] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressOverlay] [RoutineCall, ZRSAutoPersp] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]]
 	, 0, 0.5
 ]
 
-[ISwitch, "ZPlugin:JRef:Overlay Off", [FileExecute, zrsDll, "RSIsOn", "overlayoff"],
+[ISwitch, "Jef:Overlay Off", [FileExecute, zrsDll, "RSIsOn", "overlayoff"],
 	"Hide the overlay (lit while it is off).",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressOverlayOff] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressOverlayOff] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]]
@@ -514,14 +515,14 @@
 
 // Classic Mode and PureRef Mode are one choice: the lit one is the mode. The
 // bar between them is only a divider (it does nothing).
-[ISwitch, "ZPlugin:JRef:Classic Mode", [FileExecute, zrsDll, "RSIsOn", "classic"],
+[ISwitch, "Jef:Classic Mode", [FileExecute, zrsDll, "RSIsOn", "classic"],
 	"Classic Mode: the reference shows behind the model.",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressClassic] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressClassic] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]]
 	, 0, 0.45
 ]
-[IButton, "ZPlugin:JRef:|", "Classic Mode or PureRef Mode.", , 1, 0.1]
-[ISwitch, "ZPlugin:JRef:PureRef Mode", [FileExecute, zrsDll, "RSIsOn", "pureref"],
+[IButton, "Jef:|", "Classic Mode or PureRef Mode.", , 1, 0.1]
+[ISwitch, "Jef:PureRef Mode", [FileExecute, zrsDll, "RSIsOn", "pureref"],
 	"PureRef Mode: the reference shows in a panel at the side, zoomed and panned with the camera.",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressPureRef] [RoutineCall, ZRSAutoPersp] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressPureRef] [RoutineCall, ZRSAutoPersp] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]]
@@ -529,24 +530,24 @@
 ]
 // Auto Persp: a setting (lit while on), applied when the mode changes
 // (ZRSAutoPersp).
-[ISwitch, "ZPlugin:JRef:Auto Persp", [FileExecute, zrsDll, "RSIsOn", "autopersp"],
+[ISwitch, "Jef:Auto Persp", [FileExecute, zrsDll, "RSIsOn", "autopersp"],
 	"Each time the mode changes, put ZBrush's Persp back as you last had it in that mode: at first on in PureRef Mode and off in Classic Mode.",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "autopersp -1"] [RoutineCall, ZRSAutoPersp] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "autopersp -1"] [RoutineCall, ZRSAutoPersp] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]]
 	, 0, 0.5
 ]
 
-[IButton, "ZPlugin:JRef:Reset",
+[IButton, "Jef:Reset",
 	"Snap to the Front view lined up with its reference, and put Gamma, Saturation and every image's size, place and turn back.",
 	// Asks first: it undoes every image's Adjust Image work.
-	[If, [MessageOKCancel, "Reset snaps to the Front view and puts Gamma, Saturation and every image's size, place and turn back. This cannot be undone.", "JRef: Reset"],
+	[If, [MessageOKCancel, "Reset snaps to the Front view and puts Gamma, Saturation and every image's size, place and turn back. This cannot be undone.", "Jef: Reset"],
 		[VarSet, zrsTick, [FileExecute, zrsDll, "RSAdjust", "3"]]
-		[ISet, "ZPlugin:JRef:Image:Gamma", 1]
-		[ISet, "ZPlugin:JRef:Image:Saturation", 100]
+		[ISet, "Jef:Image:Gamma", 1]
+		[ISet, "Jef:Image:Saturation", 100]
 		[RoutineCall, ZRSLevels]
 		[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
 		[If, [IGet, Transform:Edit] == 0,
-			[FileExecute, zrsDll, "RSStatus", "~JRef: put the model in Edit mode first."]
+			[FileExecute, zrsDll, "RSStatus", "~Jef: put the model in Edit mode first."]
 			,
 			[TransformGet, zrsPx, zrsPy, zrsPz, zrsSx, zrsSy, zrsSz, zrsRx, zrsRy, zrsRz]
 			[VarSet, zrsKsx, zrsSx]
@@ -566,7 +567,7 @@
 // Each press moves the panel to the other side ("left -1" toggles it): a
 // plain button, nothing to light. Last of the row: it shows only in PureRef
 // Mode, and the buttons after it moved each time the mode changed.
-[IButton, "ZPlugin:JRef:Swap Side",
+[IButton, "Jef:Swap Side",
 	"PureRef: move the panel to the other side of the canvas.",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "left -1"] [VarSet, zrsBusy, 0]]
 	, 0, 0.5
@@ -574,9 +575,9 @@
 
 
 // One reference image per view, in Image Plane's order.
-[ISubPalette, "ZPlugin:JRef:Views", 1]
+[ISubPalette, "Jef:Views", 1]
 
-[IButton, "ZPlugin:JRef:Views:Load Front",
+[IButton, "Jef:Views:Load Front",
 	"Load the Front view's reference image (from any angle: it shows whenever the Front view is snapped to).",
 	[VarSet, zrsView, 0]
 	[VarSet, zrsMsg2, "Front"]
@@ -585,7 +586,7 @@
 	, 0, 0.8
 ]
 
-[IButton, "ZPlugin:JRef:Views:Remove Front",
+[IButton, "Jef:Views:Remove Front",
 	"Remove the Front image, so another can be loaded.",
 	[VarSet, zrsView, 0]
 	[VarSet, zrsMsg2, "Front"]
@@ -594,7 +595,7 @@
 	, 0, 0.2, , "JRef_Data\trash.psd"
 ]
 
-[IButton, "ZPlugin:JRef:Views:Load Back",
+[IButton, "Jef:Views:Load Back",
 	"Load the Back view's reference image (from any angle: it shows whenever the Back view is snapped to).",
 	[VarSet, zrsView, 1]
 	[VarSet, zrsMsg2, "Back"]
@@ -603,7 +604,7 @@
 	, 0, 0.8
 ]
 
-[IButton, "ZPlugin:JRef:Views:Remove Back",
+[IButton, "Jef:Views:Remove Back",
 	"Remove the Back image, so another can be loaded.",
 	[VarSet, zrsView, 1]
 	[VarSet, zrsMsg2, "Back"]
@@ -612,7 +613,7 @@
 	, 0, 0.2, , "JRef_Data\trash.psd"
 ]
 
-[IButton, "ZPlugin:JRef:Views:Load Right",
+[IButton, "Jef:Views:Load Right",
 	"Load the Right view's reference image (from any angle: it shows whenever the Right view is snapped to).",
 	[VarSet, zrsView, 2]
 	[VarSet, zrsMsg2, "Right"]
@@ -621,7 +622,7 @@
 	, 0, 0.8
 ]
 
-[IButton, "ZPlugin:JRef:Views:Remove Right",
+[IButton, "Jef:Views:Remove Right",
 	"Remove the Right image, so another can be loaded.",
 	[VarSet, zrsView, 2]
 	[VarSet, zrsMsg2, "Right"]
@@ -630,7 +631,7 @@
 	, 0, 0.2, , "JRef_Data\trash.psd"
 ]
 
-[IButton, "ZPlugin:JRef:Views:Load Left",
+[IButton, "Jef:Views:Load Left",
 	"Load the Left view's reference image (from any angle: it shows whenever the Left view is snapped to).",
 	[VarSet, zrsView, 3]
 	[VarSet, zrsMsg2, "Left"]
@@ -639,7 +640,7 @@
 	, 0, 0.8
 ]
 
-[IButton, "ZPlugin:JRef:Views:Remove Left",
+[IButton, "Jef:Views:Remove Left",
 	"Remove the Left image, so another can be loaded.",
 	[VarSet, zrsView, 3]
 	[VarSet, zrsMsg2, "Left"]
@@ -648,7 +649,7 @@
 	, 0, 0.2, , "JRef_Data\trash.psd"
 ]
 
-[IButton, "ZPlugin:JRef:Views:Load Top",
+[IButton, "Jef:Views:Load Top",
 	"Load the Top view's reference image (from any angle: it shows whenever the Top view is snapped to).",
 	[VarSet, zrsView, 4]
 	[VarSet, zrsMsg2, "Top"]
@@ -657,7 +658,7 @@
 	, 0, 0.8
 ]
 
-[IButton, "ZPlugin:JRef:Views:Remove Top",
+[IButton, "Jef:Views:Remove Top",
 	"Remove the Top image, so another can be loaded.",
 	[VarSet, zrsView, 4]
 	[VarSet, zrsMsg2, "Top"]
@@ -666,7 +667,7 @@
 	, 0, 0.2, , "JRef_Data\trash.psd"
 ]
 
-[IButton, "ZPlugin:JRef:Views:Load Bottom",
+[IButton, "Jef:Views:Load Bottom",
 	"Load the Bottom view's reference image (from any angle: it shows whenever the Bottom view is snapped to).",
 	[VarSet, zrsView, 5]
 	[VarSet, zrsMsg2, "Bottom"]
@@ -675,7 +676,7 @@
 	, 0, 0.8
 ]
 
-[IButton, "ZPlugin:JRef:Views:Remove Bottom",
+[IButton, "Jef:Views:Remove Bottom",
 	"Remove the Bottom image, so another can be loaded.",
 	[VarSet, zrsView, 5]
 	[VarSet, zrsMsg2, "Bottom"]
@@ -688,17 +689,17 @@
 // each change is a step Ctrl+Z takes back while Adjust Image is on), then
 // the reference's gamma and saturation, and the model's opacity over it.
 // Those start as saved in the DLL's display.txt.
-[ISubPalette, "ZPlugin:JRef:Image", 1]
+[ISubPalette, "Jef:Image", 1]
 
 // A button, not a switch: Adjust Image also ends by Esc or a click off the
 // image, which the plugin cannot see to unlight a switch.
-[IButton, "ZPlugin:JRef:Image:Adjust Image",
+[IButton, "Jef:Image:Adjust Image",
 	"Move, scale and turn the image with the handles at its centre. Ctrl+Z undoes. Esc or a click off the image when done.",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressAdjust] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
 	, 0, 1
 ]
 
-[IButton, "ZPlugin:JRef:Image:Auto Fit to Model",
+[IButton, "Jef:Image:Auto Fit to Model",
 	"Fit the current reference to model image features using all available CPU cores. Snap to the matching view. Adjust Image then Ctrl+Z undoes.",
 	[If, zrsBusy == 0,
 		[VarSet, zrsBusy, 1]
@@ -721,19 +722,19 @@
 	, 0, 1
 ]
 
-[ISlider, "ZPlugin:JRef:Image:Gamma", [FileExecute, zrsDll, "RSDisplay", "gamma"] / 100, 0.01, 0.2, 3,
+[ISlider, "Jef:Image:Gamma", [FileExecute, zrsDll, "RSDisplay", "gamma"] / 100, 0.01, 0.2, 3,
 	"Gamma of the reference image: above 1 brightens its midtones, below 1 darkens them.",
 	[RoutineCall, ZRSLevels]
 	, 0, 1
 ]
 
-[ISlider, "ZPlugin:JRef:Image:Saturation", [FileExecute, zrsDll, "RSDisplay", "sat"], 1, 0, 200,
+[ISlider, "Jef:Image:Saturation", [FileExecute, zrsDll, "RSDisplay", "sat"], 1, 0, 200,
 	"Saturation of the reference image, in percent: 0 is greyscale, 100 as loaded.",
 	[RoutineCall, ZRSLevels]
 	, 0, 1
 ]
 
-[ISlider, "ZPlugin:JRef:Image:Model Opacity", [FileExecute, zrsDll, "RSDisplay", "modelop"] / 100, 0.01, 0, 1,
+[ISlider, "Jef:Image:Model Opacity", [FileExecute, zrsDll, "RSDisplay", "modelop"] / 100, 0.01, 0, 1,
 	"Classic: how solid the model is over the reference, as in Image Plane. 1 is solid, lower lets the reference show through the model.",
 	[RoutineCall, ZRSLevels]
 	, 0, 1
@@ -741,64 +742,64 @@
 
 // The showing image's size, place and turn, in their own sub-palette of
 // Image (build 233).
-[ISubPalette, "ZPlugin:JRef:Image:Placement", 1]
+[ISubPalette, "Jef:Image:Placement", 1]
 
-[ISlider, "ZPlugin:JRef:Image:Placement:Height", [FileExecute, zrsDll, "RSImage", "height"], 0.001, 1, 1000,
+[ISlider, "Jef:Image:Placement:Height", [FileExecute, zrsDll, "RSImage", "height"], 0.001, 1, 1000,
 	"The showing image's height, in percent of the image fitted to the document. Click and type a value.",
-	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSImage", [StrMerge, "height ", [IGet, "ZPlugin:JRef:Image:Placement:Height"]]] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSImage", [StrMerge, "height ", [IGet, "Jef:Image:Placement:Height"]]] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
 	, 0, 0.5
 ]
 
-[ISlider, "ZPlugin:JRef:Image:Placement:Width", [FileExecute, zrsDll, "RSImage", "width"], 0.001, 1, 1000,
+[ISlider, "Jef:Image:Placement:Width", [FileExecute, zrsDll, "RSImage", "width"], 0.001, 1, 1000,
 	"The showing image's width, in percent of the image fitted to the document. Click and type a value.",
-	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSImage", [StrMerge, "width ", [IGet, "ZPlugin:JRef:Image:Placement:Width"]]] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSImage", [StrMerge, "width ", [IGet, "Jef:Image:Placement:Width"]]] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
 	, 0, 0.5
 ]
 
-[ISlider, "ZPlugin:JRef:Image:Placement:X", [FileExecute, zrsDll, "RSImage", "x"], 0.01, -2000, 2000,
+[ISlider, "Jef:Image:Placement:X", [FileExecute, zrsDll, "RSImage", "x"], 0.01, -2000, 2000,
 	"The showing image's centre, across: document pixels right of where it is fitted. Click and type a value.",
-	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSImage", [StrMerge, "x ", [IGet, "ZPlugin:JRef:Image:Placement:X"]]] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSImage", [StrMerge, "x ", [IGet, "Jef:Image:Placement:X"]]] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
 	, 0, 0.5
 ]
 
-[ISlider, "ZPlugin:JRef:Image:Placement:Y", [FileExecute, zrsDll, "RSImage", "y"], 0.01, -2000, 2000,
+[ISlider, "Jef:Image:Placement:Y", [FileExecute, zrsDll, "RSImage", "y"], 0.01, -2000, 2000,
 	"The showing image's centre, down: document pixels below where it is fitted. Click and type a value.",
-	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSImage", [StrMerge, "y ", [IGet, "ZPlugin:JRef:Image:Placement:Y"]]] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSImage", [StrMerge, "y ", [IGet, "Jef:Image:Placement:Y"]]] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
 	, 0, 0.5
 ]
 
-[ISlider, "ZPlugin:JRef:Image:Placement:Turn", [FileExecute, zrsDll, "RSImage", "turn"], 0.001, -180, 180,
+[ISlider, "Jef:Image:Placement:Turn", [FileExecute, zrsDll, "RSImage", "turn"], 0.001, -180, 180,
 	"The showing image's turn about its centre, in degrees clockwise. Click and type a value.",
-	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSImage", [StrMerge, "turn ", [IGet, "ZPlugin:JRef:Image:Placement:Turn"]]] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSImage", [StrMerge, "turn ", [IGet, "Jef:Image:Placement:Turn"]]] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
 	, 0, 1
 ]
 
 // Multiview (PureRef): two views in the panel, one above the other, chosen
 // in Upper Image and Lower Image (the lit one is showing).
-[ISubPalette, "ZPlugin:JRef:Multiview", 1]
+[ISubPalette, "Jef:Multiview", 1]
 
-[ISwitch, "ZPlugin:JRef:Multiview:Multiview", [FileExecute, zrsDll, "RSIsOn", "multi"],
+[ISwitch, "Jef:Multiview:Multiview", [FileExecute, zrsDll, "RSIsOn", "multi"],
 	"PureRef: lit, the panel shows two views, one above the other (choose them in Upper Image and Lower Image); off, the view you are snapped to.",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "multi -1"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "multi -1"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]]
 	, 0, 1
 ]
 
-[ISlider, "ZPlugin:JRef:Multiview:Zoom Out Scale PureRef", [FileExecute, zrsDll, "RSDisplay", "zoomout"] / 100, 0.05, 1, 10,
+[ISlider, "Jef:Multiview:Zoom Out Scale PureRef", [FileExecute, zrsDll, "RSDisplay", "zoomout"] / 100, 0.05, 1, 10,
 	"PureRef: the reference images in the panel are shown this many times smaller than the canvas shows the model (1 is the same size, 2 half).",
-	[VarSet, zrsTick, [IGet, "ZPlugin:JRef:Multiview:Zoom Out Scale PureRef"] * 100 + 0.5]
+	[VarSet, zrsTick, [IGet, "Jef:Multiview:Zoom Out Scale PureRef"] * 100 + 0.5]
 	[FileExecute, zrsDll, "RSDisplay", [StrMerge, "zoomout ", zrsTick]]
 	, 0, 1
 ]
 
-[ISwitch, "ZPlugin:JRef:Multiview:3D Auto Track", [FileExecute, zrsDll, "RSIsOn", "auto3d"],
+[ISwitch, "Jef:Multiview:3D Auto Track", [FileExecute, zrsDll, "RSIsOn", "auto3d"],
 	"Multiview: lit, the other view goes to the surface you are looking at (found from the views' silhouettes) when zoomed in closer than the part's depth; off, it shows the whole part at that height.",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "auto3d -1"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "auto3d -1"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]]
 	, 0, 1
 ]
 
-[ISwitch, "ZPlugin:JRef:Multiview:Symmetry", [FileExecute, zrsDll, "RSIsOn", "symmetry"],
+[ISwitch, "Jef:Multiview:Symmetry", [FileExecute, zrsDll, "RSIsOn", "symmetry"],
 	"Multiview: lit, the views centre left to right on the middle of the model (a line along its X axis through the point you look at, from where it enters to where it leaves the model), not on the point itself.",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "symmetry -1"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "symmetry -1"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]]
@@ -807,51 +808,51 @@
 
 // Pressing a view shows it there (the one it replaces goes dark); pressing
 // the lit one keeps it lit.
-[ISubPalette, "ZPlugin:JRef:Upper Image", 1]
-[ISwitch, "ZPlugin:JRef:Upper Image:Front", [FileExecute, zrsDll, "RSIsOn", "a 0"], "Multiview: the Front view in the upper image.",
+[ISubPalette, "Jef:Upper Image", 1]
+[ISwitch, "Jef:Upper Image:Front", [FileExecute, zrsDll, "RSIsOn", "a 0"], "Multiview: the Front view in the upper image.",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "a 0"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "a 0"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]], 0, 0.333]
-[ISwitch, "ZPlugin:JRef:Upper Image:Back", [FileExecute, zrsDll, "RSIsOn", "a 1"], "Multiview: the Back view in the upper image.",
+[ISwitch, "Jef:Upper Image:Back", [FileExecute, zrsDll, "RSIsOn", "a 1"], "Multiview: the Back view in the upper image.",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "a 1"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "a 1"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]], 0, 0.333]
-[ISwitch, "ZPlugin:JRef:Upper Image:Right", [FileExecute, zrsDll, "RSIsOn", "a 2"], "Multiview: the Right view in the upper image.",
+[ISwitch, "Jef:Upper Image:Right", [FileExecute, zrsDll, "RSIsOn", "a 2"], "Multiview: the Right view in the upper image.",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "a 2"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "a 2"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]], 0, 0.333]
-[ISwitch, "ZPlugin:JRef:Upper Image:Left", [FileExecute, zrsDll, "RSIsOn", "a 3"], "Multiview: the Left view in the upper image.",
+[ISwitch, "Jef:Upper Image:Left", [FileExecute, zrsDll, "RSIsOn", "a 3"], "Multiview: the Left view in the upper image.",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "a 3"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "a 3"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]], 0, 0.333]
-[ISwitch, "ZPlugin:JRef:Upper Image:Top", [FileExecute, zrsDll, "RSIsOn", "a 4"], "Multiview: the Top view in the upper image.",
+[ISwitch, "Jef:Upper Image:Top", [FileExecute, zrsDll, "RSIsOn", "a 4"], "Multiview: the Top view in the upper image.",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "a 4"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "a 4"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]], 0, 0.333]
-[ISwitch, "ZPlugin:JRef:Upper Image:Bottom", [FileExecute, zrsDll, "RSIsOn", "a 5"], "Multiview: the Bottom view in the upper image.",
+[ISwitch, "Jef:Upper Image:Bottom", [FileExecute, zrsDll, "RSIsOn", "a 5"], "Multiview: the Bottom view in the upper image.",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "a 5"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "a 5"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]], 0, 0.333]
 
-[ISubPalette, "ZPlugin:JRef:Lower Image", 1]
-[ISwitch, "ZPlugin:JRef:Lower Image:Front", [FileExecute, zrsDll, "RSIsOn", "b 0"], "Multiview: the Front view in the lower image.",
+[ISubPalette, "Jef:Lower Image", 1]
+[ISwitch, "Jef:Lower Image:Front", [FileExecute, zrsDll, "RSIsOn", "b 0"], "Multiview: the Front view in the lower image.",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "b 0"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "b 0"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]], 0, 0.333]
-[ISwitch, "ZPlugin:JRef:Lower Image:Back", [FileExecute, zrsDll, "RSIsOn", "b 1"], "Multiview: the Back view in the lower image.",
+[ISwitch, "Jef:Lower Image:Back", [FileExecute, zrsDll, "RSIsOn", "b 1"], "Multiview: the Back view in the lower image.",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "b 1"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "b 1"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]], 0, 0.333]
-[ISwitch, "ZPlugin:JRef:Lower Image:Right", [FileExecute, zrsDll, "RSIsOn", "b 2"], "Multiview: the Right view in the lower image.",
+[ISwitch, "Jef:Lower Image:Right", [FileExecute, zrsDll, "RSIsOn", "b 2"], "Multiview: the Right view in the lower image.",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "b 2"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "b 2"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]], 0, 0.333]
-[ISwitch, "ZPlugin:JRef:Lower Image:Left", [FileExecute, zrsDll, "RSIsOn", "b 3"], "Multiview: the Left view in the lower image.",
+[ISwitch, "Jef:Lower Image:Left", [FileExecute, zrsDll, "RSIsOn", "b 3"], "Multiview: the Left view in the lower image.",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "b 3"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "b 3"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]], 0, 0.333]
-[ISwitch, "ZPlugin:JRef:Lower Image:Top", [FileExecute, zrsDll, "RSIsOn", "b 4"], "Multiview: the Top view in the lower image.",
+[ISwitch, "Jef:Lower Image:Top", [FileExecute, zrsDll, "RSIsOn", "b 4"], "Multiview: the Top view in the lower image.",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "b 4"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "b 4"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]], 0, 0.333]
-[ISwitch, "ZPlugin:JRef:Lower Image:Bottom", [FileExecute, zrsDll, "RSIsOn", "b 5"], "Multiview: the Bottom view in the lower image.",
+[ISwitch, "Jef:Lower Image:Bottom", [FileExecute, zrsDll, "RSIsOn", "b 5"], "Multiview: the Bottom view in the lower image.",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "b 5"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "b 5"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]], 0, 0.333]
 
 // A JRef project opens with the linked ZBrush project.
-[IButton, "ZPlugin:JRef:About",
+[IButton, "Jef:About",
 	"Show which build is running and whether the helper DLL loads.",
 	[VarSet, zrsTick, [FileExecute, zrsDll, "RSVersion"]]
-	[Note, [StrMerge, "JRef ", zrsBuild, "\nDLL build ", zrsTick, " (needs ", zrsDllBuild, ")\n", [FileNameResolvePath, zrsDll]]]
+	[Note, [StrMerge, "Jef ", zrsBuild, "\nDLL build ", zrsTick, " (needs ", zrsDllBuild, ")\n", [FileNameResolvePath, zrsDll]]]
 	, 0, 1
 ]
 
@@ -867,28 +868,28 @@
 
 // ZBrush 2021 and later show a switch given a width disabled (greyed, as
 // in build 109) until it is enabled.
-[IEnable, "ZPlugin:JRef:Overlay"]
-[IEnable, "ZPlugin:JRef:Overlay Off"]
-[IEnable, "ZPlugin:JRef:Classic Mode"]
-[IEnable, "ZPlugin:JRef:PureRef Mode"]
-[IEnable, "ZPlugin:JRef:Swap Side"]
-[IEnable, "ZPlugin:JRef:Auto Persp"]
-[IEnable, "ZPlugin:JRef:Image:Adjust Image"]
-[IEnable, "ZPlugin:JRef:Multiview:Multiview"]
-[IEnable, "ZPlugin:JRef:Multiview:3D Auto Track"]
-[IEnable, "ZPlugin:JRef:Multiview:Symmetry"]
-[IEnable, "ZPlugin:JRef:Upper Image:Front"]
-[IEnable, "ZPlugin:JRef:Upper Image:Back"]
-[IEnable, "ZPlugin:JRef:Upper Image:Right"]
-[IEnable, "ZPlugin:JRef:Upper Image:Left"]
-[IEnable, "ZPlugin:JRef:Upper Image:Top"]
-[IEnable, "ZPlugin:JRef:Upper Image:Bottom"]
-[IEnable, "ZPlugin:JRef:Lower Image:Front"]
-[IEnable, "ZPlugin:JRef:Lower Image:Back"]
-[IEnable, "ZPlugin:JRef:Lower Image:Right"]
-[IEnable, "ZPlugin:JRef:Lower Image:Left"]
-[IEnable, "ZPlugin:JRef:Lower Image:Top"]
-[IEnable, "ZPlugin:JRef:Lower Image:Bottom"]
+[IEnable, "Jef:Overlay"]
+[IEnable, "Jef:Overlay Off"]
+[IEnable, "Jef:Classic Mode"]
+[IEnable, "Jef:PureRef Mode"]
+[IEnable, "Jef:Swap Side"]
+[IEnable, "Jef:Auto Persp"]
+[IEnable, "Jef:Image:Adjust Image"]
+[IEnable, "Jef:Multiview:Multiview"]
+[IEnable, "Jef:Multiview:3D Auto Track"]
+[IEnable, "Jef:Multiview:Symmetry"]
+[IEnable, "Jef:Upper Image:Front"]
+[IEnable, "Jef:Upper Image:Back"]
+[IEnable, "Jef:Upper Image:Right"]
+[IEnable, "Jef:Upper Image:Left"]
+[IEnable, "Jef:Upper Image:Top"]
+[IEnable, "Jef:Upper Image:Bottom"]
+[IEnable, "Jef:Lower Image:Front"]
+[IEnable, "Jef:Lower Image:Back"]
+[IEnable, "Jef:Lower Image:Right"]
+[IEnable, "Jef:Lower Image:Left"]
+[IEnable, "Jef:Lower Image:Top"]
+[IEnable, "Jef:Lower Image:Bottom"]
 
 // Only what can be used now shows (the script runs again for every press).
 [RoutineCall, ZRSShowHide]
