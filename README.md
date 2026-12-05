@@ -48,7 +48,7 @@ can't be written without admin rights, JRef keeps its log and settings in
 
 With a model in Edit mode, **ZPlugin > JRef > Native Grid > Show References**
 copies the current project's images to ZBrush's reference grids and stops
-JRef's capture overlay. ZBrush draws the images with the model as you
+JRef's overlay. ZBrush draws the images with the model as you
 navigate. Use the controls under **Draw > Floor Grid** and the corresponding
 axis panel to adjust placement and opacity. Press **Show References** again
 after adding or removing JRef images.
@@ -62,7 +62,7 @@ All controls are under **ZPlugin > JRef**.
 
 | Control | What it does |
 | --- | --- |
-| Overlay | Turns the overlay on. Press it again if JRef loses the canvas. |
+| Overlay | Turns the overlay on. |
 | Overlay Off | Hides the overlay. |
 | Classic / PureRef | The display mode: the image behind the model, or in a panel at the side. |
 | Auto Persp | Each time you change mode, puts ZBrush's **Persp** back as you last had it in that mode. At first it's on in PureRef and off in Classic. |
@@ -75,7 +75,7 @@ All controls are under **ZPlugin > JRef**.
 | Image | **Gamma** and **Saturation** of the images; **Model Opacity** lets the reference show through the model in Classic. **Placement** holds the current image's **Height**, **Width**, **X**, **Y** and **Turn**. |
 | Multiview | **Multiview** shows two views in the PureRef panel. **Zoom Out Scale PureRef** shows the panel's images that many times smaller than the model (default 2). **3D Auto Track** (on by default) keeps the other view on the part you're looking at, with or without **Persp**. |
 | Upper Image / Lower Image | Which views Multiview shows, top and bottom. |
-| Project | **Open Project** opens a saved JRef project. **Snapshot** saves what the overlay captured and drew, for reporting a problem. **About** shows the running build. |
+| Project | **Open Project** opens a saved JRef project. **About** shows the running build. |
 
 ## Projects
 
@@ -96,9 +96,26 @@ project, JRef writes a `.jref` link file next to it. Opening that ZBrush
 project again, on any computer, reopens its references. A ZBrush project with
 no link opens with no references.
 
+## How the overlay works
+
+JRef works inside ZBrush rather than over it. ZBrush draws its whole
+interface, canvas included, into one image and puts the parts that changed on
+screen. JRef takes over that last step: it copies each part ZBrush puts on
+screen, draws the reference into the copy where the canvas shows, and puts
+the copy on screen instead. ZBrush's own image is never changed, and nothing
+of ZBrush's code is patched.
+
+On the canvas, JRef compares each pixel with the canvas ZBrush rendered. A
+pixel that matches is the canvas: the empty background (where ZBrush's depth
+is empty) gets the reference, and the model gets it at Model Opacity. A pixel
+that doesn't match is something ZBrush drew over the canvas (a menu, a
+popup, the view gizmo, the cursor) and is always left as it is, in every mode.
+
+JRef reads ZBrush's camera (zoom, pan and rotation), its canvas zoom and
+position, its depth and its Persp setting directly from ZBrush's own data.
+
 ## How 3D Auto Track works
 
-JRef reads ZBrush's camera (zoom, pan and rotation) straight from its memory.
 Each time ZBrush finishes drawing a frame and the camera has been still for a
 moment, JRef keeps the frame's depth as 3D points. It builds those up from
 every angle you look from. To place the other view, it takes the surface under
@@ -106,24 +123,20 @@ the middle of your work area, from those points, and goes half the part's
 thickness into the model. So the side view shows the same part of the model as
 the main view, even when you've turned to an angle with no reference image.
 
-## Other ZBrush versions
+## ZBrush versions
 
-JRef has no addresses from one ZBrush build written into it, so it isn't tied
-to one build. It finds everything in memory each time:
-
-- the camera, by the values ZBrush's own TransformGet reports
-- the rotation, as a matrix turned by the angle ZBrush reports
-- ZBrush's canvas images, by working out their layout from the objects in
-  memory
-
-It has only been tested on ZBrush 2023. Another version could still store
-rotations or depth differently, which only testing there would show.
+JRef's overlay needs **ZBrush 2023.1.1**. It finds ZBrush's data by patterns
+in ZBrush's own code (found with IDA, listed in `dll\ZbNative.h`) and checks
+that what it finds reads sanely. On a ZBrush it doesn't recognise, Overlay
+says so and writes the reason to `nav_log.txt`; nothing else is affected.
+Native Grid and projects work on any ZBrush 2023.
 
 ## Building the DLL
 
 Only needed if you change the source: the releases and the repo come with the
-DLL built. The overlay, memory reading and project watching live in
-`JRef_Data\JRef64.dll`, built from `dll\ReferenceScaler.cpp`. To build it you
+DLL built. The overlay, camera tracking and project watching live in
+`JRef_Data\JRef64.dll`, built from `dll\ReferenceScaler.cpp` and
+`dll\ZbNative.h` (where JRef reads ZBrush's data). To build it you
 need Visual Studio 2026 (x64 C++ tools):
 
 ```bash
@@ -139,18 +152,14 @@ newer build here.
 ## Troubleshooting
 
 - JRef writes a log to `JRef_Data\nav_log.txt` next to the installed DLL. It
-  records what it found in ZBrush's memory, each project it opened and the
-  overlay's timings.
+  records whether it found ZBrush's data (the `native:` line), view snaps,
+  Auto Fit and each project it opened.
 - **Project > About** shows which build is running and whether the DLL loaded.
-- If the image doesn't follow the camera after a ZBrush restart, press
-  **Overlay** again. JRef searches ZBrush's memory for the camera when the
-  overlay starts. That takes about a second.
-- If every camera rotation copy becomes invalid, JRef clears the tracking
-  lock and shows a notice to press **Overlay** again. The camera probe now
-  refreshes each test view before reading it and checks that candidate
-  matrices match the reported angles, rather than accepting any matrix
-  that changed. Its final redraw has a short grace period so valid camera
-  copies are not discarded as idle brush matrices.
+- If Overlay says this ZBrush is not one JRef can read, check that ZBrush is
+  2023.1.1 and send `nav_log.txt`.
+- Known limit: Model Opacity shows the reference through the model only where
+  nothing of ZBrush's is drawn over it, so a menu over the model hides the
+  reference there, as it hides the model.
 
 ## License
 

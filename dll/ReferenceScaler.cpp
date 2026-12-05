@@ -13,8 +13,6 @@
 #include <winternl.h>
 #include <shlwapi.h>
 #include <psapi.h>
-#include <d3d11.h>
-#include <dxgi1_2.h>
 #include <gdiplus.h>
 #include <cstdint>
 #include <cstdio>
@@ -33,20 +31,11 @@
 #include <atomic>
 #include <ppl.h>
 #include <memory>
-#include <dwmapi.h>
-#include <dcomp.h>
-#include <d3dcompiler.h>
 #include "AutoFit.h"
 #include "AutoFitFeatures.h"
 #include "AutoFitGeometry.h"
 #include "AutoFitProfile.h"
-#pragma comment(lib, "dcomp.lib")
-#pragma comment(lib, "d3dcompiler.lib")
-#include <winrt/Windows.Foundation.h>
-#include <winrt/Windows.Graphics.Capture.h>
-#include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
-#include <windows.graphics.capture.interop.h>
-#include <windows.graphics.directx.direct3d11.interop.h>
+#include "ZbNative.h"
 
 // Windows' headers define these as macros (rpcndr.h), which MSVC sees.
 #undef small
@@ -56,8 +45,6 @@
 ZFUNC RSStatus(char*, double, char*, int, char*, int, char**);
 
 static ULONG_PTR gGdiplusToken = 0;
-static Gdiplus::Bitmap* gImage = nullptr;
-static std::wstring gImagePath;
 
 // Folder containing this DLL, with a trailing backslash.
 static std::wstring DllFolder()
@@ -161,37 +148,6 @@ static std::wstring ConfigPath()
 	return DataFolder() + L"reference_path.txt";
 }
 
-// Loads (or reuses) the reference image. Returns false if it cannot be read.
-static bool LoadImage(const std::wstring& path)
-{
-	if (gImage && path == gImagePath)
-		return true;
-	delete gImage;
-	gImage = nullptr;
-	gImagePath.clear();
-	StartGdiplus();
-	Gdiplus::Bitmap* image = Gdiplus::Bitmap::FromFile(path.c_str());
-	if (!image || image->GetLastStatus() != Gdiplus::Ok || image->GetWidth() == 0) {
-		delete image;
-		return false;
-	}
-	gImage = image;
-	gImagePath = path;
-	return true;
-}
-
-static bool LoadSavedImage()
-{
-	FILE* f = _wfopen(ConfigPath().c_str(), L"rb");
-	if (!f)
-		return false;
-	char buf[2048] = {0};
-	size_t n = fread(buf, 1, sizeof(buf) - 1, f);
-	fclose(f);
-	buf[n] = 0;
-	return LoadImage(Widen(buf));
-}
-
 // Saves the frame as PNG with GDI+'s built-in encoder.
 static bool WritePng(const std::wstring& path, Gdiplus::Bitmap& frame)
 {
@@ -266,223 +222,25 @@ ZFUNC RSAnchorGet(char* text, double, char*, int, char*, int, char**)
 
 // The DLL's build number, so the script can tell when ZBrush still has an
 // older DLL loaded (the overlay keeps it loaded until ZBrush closes).
-static const int kDllBuild = 254;
+static const int kDllBuild = 256;
 
 ZFUNC RSVersion(char*, double, char*, int, char*, int, char**)
 {
 	return kDllBuild;
 }
 
-// text: full path of the reference image. Remembers it for RSRender.
-// Returns 1, or -1 if the image cannot be read, -2 if the path cannot be saved.
-ZFUNC RSSetImage(char* text, double, char*, int, char*, int, char**)
-{
-	if (!text || !LoadImage(Widen(text)))
-		return -1;
-	FILE* f = _wfopen(ConfigPath().c_str(), L"wb");
-	if (!f)
-		return -2;
-	fwrite(text, 1, strlen(text), f);
-	fclose(f);
-	ViewsDefaultChanged(nullptr, text);
-	return 1;
-}
-
-// Layout of the last rendered frame, "ratio px py anchorX anchorY".
-static std::wstring LayoutPath()
-{
-	return DataFolder() + L"frame_layout.txt";
-}
-
-// text: "docW docH ratio px py anchorX anchorY frameName"
-// The image's base layout is fitted to the document, centred, keeping its
-// aspect ratio. That layout is scaled by ratio about the anchored model
-// position and moved to the current model position (px, py), so the image
-// tracks the model as if the camera moved. Outside the image is black.
-// Writes frameName next to the DLL, or to frameName itself if it is an
-// absolute path (no spaces). Returns 1, or:
-// -1 bad arguments, -3 no reference image set, -4 could not write the frame.
-ZFUNC RSRender(char* text, double, char*, int, char*, int, char**)
-{
-	double docW, docH, ratio, px, py, ax, ay;
-	char frameName[256] = {0};
-	if (!text || sscanf(text, "%lf %lf %lf %lf %lf %lf %lf %255s",
-			&docW, &docH, &ratio, &px, &py, &ax, &ay, frameName) != 8)
-		return -1;
-	if (docW < 1 || docH < 1 || ratio <= 0 || docW > 16384 || docH > 16384)
-		return -1;
-	if (!LoadSavedImage())
-		return -3;
-
-	const double imgW = gImage->GetWidth(), imgH = gImage->GetHeight();
-	const double fit = (docW / imgW < docH / imgH) ? docW / imgW : docH / imgH;
-	const double baseW = imgW * fit, baseH = imgH * fit;
-	const double baseX = (docW - baseW) * 0.5, baseY = (docH - baseH) * 0.5;
-
-	const double x = px + ratio * (baseX - ax);
-	const double y = py + ratio * (baseY - ay);
-
-	Gdiplus::Bitmap frame(static_cast<INT>(docW), static_cast<INT>(docH), PixelFormat24bppRGB);
-	{
-		Gdiplus::Graphics g(&frame);
-		g.Clear(Gdiplus::Color(255, 0, 0, 0));
-		g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
-		g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
-		g.DrawImage(gImage, Gdiplus::RectF(static_cast<Gdiplus::REAL>(x), static_cast<Gdiplus::REAL>(y),
-			static_cast<Gdiplus::REAL>(baseW * ratio), static_cast<Gdiplus::REAL>(baseH * ratio)));
-	}
-	// frameName is relative to the DLL folder unless it is an absolute path.
-	const std::wstring name = Widen(frameName);
-	const bool absolute = name.size() > 2 && name[1] == L':';
-	if (!WritePng(absolute ? name : DataFolder() + name, frame))
-		return -4;
-	// The overlay starts from this layout (see RSOverlayStart).
-	if (FILE* f = _wfopen(LayoutPath().c_str(), L"wb")) {
-		fprintf(f, "%.6f %.6f %.6f %.6f %.6f\n", ratio, px, py, ax, ay);
-		fclose(f);
-	}
-	return 1;
-}
-
-// text: "docW docH frameName [r g b]". Writes a document-sized frame of one
-// colour (default black), used to fill the canvas with the overlay's key
-// colour. Returns 1, -1 for bad arguments, -4 if the frame cannot be written.
-ZFUNC RSBlank(char* text, double, char*, int, char*, int, char**)
-{
-	double docW, docH;
-	int r = 0, g = 0, b = 0;
-	char frameName[256] = {0};
-	if (!text || sscanf(text, "%lf %lf %255s %d %d %d", &docW, &docH, frameName, &r, &g, &b) < 3 || docW < 1 || docH < 1 || docW > 16384 || docH > 16384)
-		return -1;
-	StartGdiplus();
-	Gdiplus::Bitmap frame(static_cast<INT>(docW), static_cast<INT>(docH), PixelFormat24bppRGB);
-	{
-		Gdiplus::Graphics gr(&frame);
-		gr.Clear(Gdiplus::Color(255, static_cast<BYTE>(r), static_cast<BYTE>(g), static_cast<BYTE>(b)));
-	}
-	return WritePng(DataFolder() + Widen(frameName), frame) ? 1 : -4;
-}
-
-// The calibration pattern: random black and white blocks at two sizes, the
-// large ones aligned with Calibrate's sample grid so the coarse search locks
-// on, the small ones so the fine search is exact.
-static const int kBigBlocks = 18, kSmallBlocks = 144;
-
-static unsigned PatternBit(unsigned x, unsigned y, unsigned salt)
-{
-	unsigned h = x * 73856093u ^ y * 19349663u ^ salt * 83492791u;
-	h ^= h >> 13;
-	h *= 0x5bd1e995u;
-	h ^= h >> 15;
-	return h & 1;
-}
-
-// text: "docW docH frameName". Writes the calibration pattern. Returns 1, -1
-// for bad arguments, -4 if the frame cannot be written.
-ZFUNC RSPattern(char* text, double, char*, int, char*, int, char**)
-{
-	double docW, docH;
-	char frameName[256] = {0};
-	if (!text || sscanf(text, "%lf %lf %255s", &docW, &docH, frameName) != 3 || docW < 1 || docH < 1 || docW > 16384 || docH > 16384)
-		return -1;
-	StartGdiplus();
-	const int w = static_cast<int>(docW), h = static_cast<int>(docH);
-	Gdiplus::Bitmap frame(w, h, PixelFormat24bppRGB);
-	Gdiplus::Rect r(0, 0, w, h);
-	Gdiplus::BitmapData data;
-	if (frame.LockBits(&r, Gdiplus::ImageLockModeWrite, PixelFormat24bppRGB, &data) != Gdiplus::Ok)
-		return -4;
-	for (int y = 0; y < h; ++y) {
-		BYTE* row = static_cast<BYTE*>(data.Scan0) + y * data.Stride;
-		for (int x = 0; x < w; ++x) {
-			const unsigned big = PatternBit(x * kBigBlocks / w, y * kBigBlocks / h, 1);
-			const unsigned small = PatternBit(x * kSmallBlocks / w, y * kSmallBlocks / h, 2);
-			const BYTE v = static_cast<BYTE>(big * 160 + small * 95);
-			row[x * 3] = row[x * 3 + 1] = row[x * 3 + 2] = v;
-		}
-	}
-	frame.UnlockBits(&data);
-	return WritePng(DataFolder() + Widen(frameName), frame) ? 1 : -4;
-}
-
-// Settings snapshot, for comparing ZBrush state before and after another
-// plugin runs (which resets the script's variables). Values are kept in
-// snapshot.txt next to the DLL as "id value" lines.
-static std::wstring SnapshotPath()
-{
-	return DataFolder() + L"snapshot.txt";
-}
-
-// text: "clear" empties the snapshot; otherwise "id value" appends a value.
-ZFUNC RSPut(char* text, double, char*, int, char*, int, char**)
-{
-	if (!text)
-		return -1;
-	const bool clear = strcmp(text, "clear") == 0;
-	FILE* f = _wfopen(SnapshotPath().c_str(), clear ? L"wb" : L"ab");
-	if (!f)
-		return -2;
-	if (!clear)
-		fprintf(f, "%s\n", text);
-	fclose(f);
-	return 1;
-}
-
-// text: "id". Returns the last value stored for id, or -99999 if none.
-ZFUNC RSGet(char* text, double, char*, int, char*, int, char**)
-{
-	if (!text)
-		return -99999;
-	const int want = atoi(text);
-	FILE* f = _wfopen(SnapshotPath().c_str(), L"rb");
-	if (!f)
-		return -99999;
-	float result = -99999;
-	int id;
-	double value;
-	while (fscanf(f, "%d %lf", &id, &value) == 2) {
-		if (id == want)
-			result = static_cast<float>(value);
-	}
-	fclose(f);
-	return result;
-}
-
-// text: "x y frameName". Returns the frame pixel at (x, y) as R*65536+G*256+B
-// (exact in a float), or -1 if the frame cannot be read or (x, y) is outside.
-ZFUNC RSPixel(char* text, double, char*, int, char*, int, char**)
-{
-	double x, y;
-	char frameName[256] = {0};
-	if (!text || sscanf(text, "%lf %lf %255s", &x, &y, frameName) != 3)
-		return -1;
-	StartGdiplus();
-	const std::wstring name = Widen(frameName);
-	const bool absolute = name.size() > 2 && name[1] == L':';
-	Gdiplus::Bitmap* frame = Gdiplus::Bitmap::FromFile((absolute ? name : DataFolder() + name).c_str());
-	float result = -1;
-	if (frame && frame->GetLastStatus() == Gdiplus::Ok && x >= 0 && y >= 0 && x < frame->GetWidth() && y < frame->GetHeight()) {
-		Gdiplus::Color c;
-		if (frame->GetPixel(static_cast<INT>(x), static_cast<INT>(y), &c) == Gdiplus::Ok)
-			result = static_cast<float>(c.GetR() * 65536 + c.GetG() * 256 + c.GetB());
-	}
-	delete frame;
-	return result;
-}
-
 // ---------------------------------------------------------------------------
-// Overlay window (stages 1 and 2 of the live reference)
+// The live reference ("the overlay")
 // ---------------------------------------------------------------------------
-// A click-through layered window owned by ZBrush's main window (so it stays
-// above ZBrush but not above other programs), placed over the canvas and
-// redrawn on its own thread. It shows the reference with the same layout as
-// RSRender, keyed behind the model (see Composite). The DLL pins itself when the overlay
-// starts, since ZBrush may unload it between [FileExecute] calls while the
-// overlay thread is still running.
+// The reference is composited into what ZBrush puts on screen (see "Native
+// display"), behind the model. Its layout is kept in overlay pixels: the
+// document at ZBrush's canvas zoom, (0, 0) at the document's top left. The
+// DLL pins itself when the overlay starts, since ZBrush may unload it
+// between [FileExecute] calls while its threads still run.
 
 struct OverlayState {
 	double screenX = 0, screenY = 0;  // screen position of document (0, 0)
-	double pixelsPerDoc = 1;          // screen pixels per document pixel
+	double pixelsPerDoc = 1;          // ZBrush's canvas zoom: window pixels per document pixel
 	double docW = 0, docH = 0;
 	double ratio = 1, px = 0, py = 0, ax = 0, ay = 0;
 	// Rotation offset, in anchored document pixels: how far rotating has
@@ -513,33 +271,9 @@ static OverlayState gOverlay;
 static HWND gOverlayWnd = nullptr;
 static DWORD gOverlayThreadId = 0;
 static const UINT WM_RS_REDRAW = WM_APP + 1;
-static const UINT WM_RS_CLOSE = WM_APP + 2;
 static const UINT WM_RS_AUTOFIT = WM_APP + 3;
 static int AutoFitOnOverlay();
 
-// Switches the calling thread to physical pixels while it lives. Under
-// Windows display scaling ZBrush's own threads see scaled coordinates, which
-// do not match a screen capture or the layered window's placement. Needs
-// Windows 10 1607 or later; does nothing on older systems.
-struct PhysicalPixels {
-	typedef DPI_AWARENESS_CONTEXT (WINAPI *SetContext)(DPI_AWARENESS_CONTEXT);
-	SetContext set = nullptr;
-	DPI_AWARENESS_CONTEXT old = nullptr;
-	PhysicalPixels()
-	{
-		set = reinterpret_cast<SetContext>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetThreadDpiAwarenessContext"));
-		if (set) {
-			old = set(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-			if (!old)
-				old = set(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE);
-		}
-	}
-	~PhysicalPixels()
-	{
-		if (set && old)
-			set(old);
-	}
-};
 
 static BOOL CALLBACK FindZBrushWindow(HWND wnd, LPARAM param)
 {
@@ -558,16 +292,6 @@ static BOOL CALLBACK FindZBrushWindow(HWND wnd, LPARAM param)
 	return TRUE;
 }
 
-// Stage 2 (keying): the background is the document's background colour,
-// learned per row from what ZBrush shows (LearnRowBackground), inside the
-// viewport; the model is everything else. The overlay is excluded from screen capture (SetWindowDisplayAffinity), captures the
-// screen under itself every time the desktop changes (DXGI desktop
-// duplication, or BitBlt where that is unavailable), and shows an opaque copy
-// of it with the background replaced by the reference. The copy is at most a frame behind what ZBrush drew.
-//
-// If capture exclusion is unavailable (older Windows) or does not work (a
-// test at start sees the overlay in its own capture), it falls back to
-// drawing the reference at a constant opacity over everything, as in stage 1.
 
 struct Buffer32 {
 	HDC dc = nullptr;
@@ -616,179 +340,19 @@ struct Buffer32 {
 	}
 };
 
-static Buffer32 gRefLayer, gCapture, gOutput;
-static int gKeyState = 0;     // 1 keying, 0 no capture exclusion, -1 exclusion not working
 
-// Stage 3 (live navigation): ZScript cannot run while the mouse is dragging,
-// so the DLL predicts ZBrush's camera from the mouse. A low-level mouse hook
-// classifies each drag that starts over the canvas the way ZBrush does:
-//   left drag on the model                  sculpting, ignored
-//   left drag on the background, Alt held   move
-//   ... Alt released during the drag        scale
-//   right drag, Alt held                    move
-//   right drag, Ctrl held                   scale
-//   anything else                           rotate, ignored for now
-// Move shifts the model by panGain document pixels per document pixel of
-// mouse travel. Scale multiplies its size by exp(scaleY * dy + scaleX * dx)
-// for mouse travel (dx, dy) in screen pixels, about a pivot. The gains and
-// which pivot ZBrush uses are learned: after each drag, Live passes the exact
-// values from TransformGet to RSOverlaySet, which compares them with the
-// prediction (see Learn). What has been learned is kept in nav_model.txt.
+static Buffer32 gRefLayer;
 
-enum Pivot { kPivotDocCentre, kPivotCursor, kPivotModel, kPivotLearned, kPivotCount };
-
-struct NavModel {
-	double panGain = 1;
-	double scaleY = 0, scaleX = 0;
-	// Least-squares sums for log(scale) = scaleY * dy + scaleX * dx.
-	double syy = 0, sxx = 0, sxy = 0, sly = 0, slx = 0;
-	double pivotError[kPivotCount] = {0, 0, 0, 0};
-	int pivotSamples = 0;
-	double learnedX = 0, learnedY = 0;  // mean observed pivot, document pixels
-	int moves = 0, scales = 0;
-	int pivot() const
-	{
-		int best = kPivotModel;
-		for (int i = 0; i < kPivotCount; ++i)
-			if (pivotSamples > 0 && pivotError[i] < pivotError[best])
-				best = i;
-		return best;
-	}
-};
-
-enum DragMode { kDragNone, kDragMove, kDragScale, kDragIgnore };
-// What a finished drag was, for Live (RSOverlayInfo 19) and the log.
-enum DragKind { kKindNone, kKindMove, kKindScale, kKindRotate, kKindSculpt };
-
-struct Gesture {
-	bool active = false;
-	bool done = false;         // released, waiting for Live's exact values
-	bool classify = false;     // overlay thread checks if it started on the model
-	bool right = false;
-	bool altSeen = false;
-	POINT down = {0, 0}, last = {0, 0};
-	int mode = kDragNone;
-	double ratio0 = 1, px0 = 0, py0 = 0;  // exact layout when the drag started
-	// The current move or scale segment: layout when it began, mouse travel
-	// since, and for scaling the document position where it began.
-	double baseRatio = 1, basePx = 0, basePy = 0;
-	double segX = 0, segY = 0;
-	double cursorX = 0, cursorY = 0;
-	// Totals for learning.
-	double moveX = 0, moveY = 0;          // screen pixels moved while moving
-	double scaleDx = 0, scaleDy = 0;      // screen pixels moved while scaling
-	int scaleSegments = 0;
-	bool movedAfterScale = false;
-	bool rotated = false;
-	bool observedZoom = false; // live scale changed with the camera rotation steady
-	int kind = 0;
-	double scaleBasePx = 0, scaleBasePy = 0, scaleCursorX = 0, scaleCursorY = 0;  // first scale segment
-};
-
-static NavModel gNav;
-static double gLastErrorPos = 0, gLastErrorScale = 1;
-static int gLastKind = kKindNone;
-static bool gMemLocked = false;  // ZBrush's values are read from memory (see MemReport)
-
-// Stacks of this DLL's own threads hold copies of the values too.
-static uintptr_t gOwnStacks[2][2] = {{0, 0}, {0, 0}};
-
-static void NoteOwnStack(int slot)
-{
-	const NT_TIB* tib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
-	gOwnStacks[slot][0] = reinterpret_cast<uintptr_t>(tib->StackLimit) & ~static_cast<uintptr_t>(0xfffff);
-	gOwnStacks[slot][1] = reinterpret_cast<uintptr_t>(tib->StackBase);
-}
-
-static bool OwnThreadStack(uintptr_t lo, uintptr_t hi)
-{
-	for (auto& r : gOwnStacks)
-		if (r[1] && r[0] < hi && lo < r[1])
-			return true;
-	return false;
-}
-
-static Gesture gPending;      // last finished navigation drag, until Live reports
-static int gPendingCount = 0; // navigation drags since Live last reported
-static int gStaleSets = 0;    // reports ignored as not including the drag yet
-static Gesture gGesture;
-static volatile DWORD gDragEndAt = 0;  // when the last drag on the canvas ended
-static HHOOK gMouseHook = nullptr, gKeyHook = nullptr;
-static int gHookEvents = 0;
-static volatile bool gAltDown = false, gCtrlDown = false;
-static std::vector<unsigned char> gKeyShare;  // per pixel, 0-255 share of magenta
+// ZBrush's internals found (ZbNative.h) and its blit replaced; its camera
+// reads; its main window.
+static bool gNativeOk = false, gCamOk = false;
+static HWND gZBrushWnd = nullptr;
+// What the canvas showed, per overlay pixel, as the worker last copied it from
+// the blits (CopyKeyShare): 255 the empty canvas, 0 the model, 128 something
+// of ZBrush's drawn over the canvas.
+static std::vector<unsigned char> gKeyShare;
 static int gKeyW = 0, gKeyH = 0;
-
-static std::wstring NavPath()
-{
-	return DataFolder() + L"nav_model.txt";
-}
-
-static void SaveNav()
-{
-	FILE* f = _wfopen(NavPath().c_str(), L"wb");
-	if (!f)
-		return;
-	const NavModel& n = gNav;
-	fprintf(f, "%.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %d %.9g %.9g %d %d\n",
-		n.panGain, n.scaleY, n.scaleX, n.syy, n.sxx, n.sxy, n.sly, n.slx,
-		n.pivotError[0], n.pivotError[1], n.pivotError[2], n.pivotError[3], n.pivotSamples,
-		n.learnedX, n.learnedY, n.moves, n.scales);
-	fclose(f);
-}
-
-static void LoadNav()
-{
-	FILE* f = _wfopen(NavPath().c_str(), L"rb");
-	if (!f)
-		return;
-	NavModel n;
-	if (fscanf(f, "%lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %d %lf %lf %d %d",
-			&n.panGain, &n.scaleY, &n.scaleX, &n.syy, &n.sxx, &n.sxy, &n.sly, &n.slx,
-			&n.pivotError[0], &n.pivotError[1], &n.pivotError[2], &n.pivotError[3], &n.pivotSamples,
-			&n.learnedX, &n.learnedY, &n.moves, &n.scales) == 17)
-		gNav = n;
-	fclose(f);
-}
-
-// The pivot for a scale segment, in document pixels, for a model at
-// (px, py) when the segment began and a cursor at (cx, cy).
-static void PivotFor(int pivot, const OverlayState& st, double px, double py, double cursorX, double cursorY,
-	double& outX, double& outY)
-{
-	switch (pivot) {
-	case kPivotDocCentre: outX = st.docW * 0.5; outY = st.docH * 0.5; break;
-	case kPivotCursor: outX = cursorX; outY = cursorY; break;
-	case kPivotLearned: outX = gNav.learnedX; outY = gNav.learnedY; break;
-	default: outX = px; outY = py; break;
-	}
-}
-
-// Sets the overlay's layout to the prediction for the current segment.
-// Caller holds the lock.
-static void Predict()
-{
-	if (gMemLocked)
-		return;  // ZBrush's own values are read every frame instead
-	const Gesture& g = gGesture;
-	OverlayState& st = gOverlay;
-	if (g.mode == kDragMove) {
-		st.ratio = g.baseRatio;
-		st.px = g.basePx + gNav.panGain * g.segX / st.pixelsPerDoc;
-		st.py = g.basePy + gNav.panGain * g.segY / st.pixelsPerDoc;
-	} else if (g.mode == kDragScale) {
-		// Until real zooms have been learned from, the reference waits for
-		// Live instead of guessing (a wrong guess zooms the wrong way).
-		if (gNav.scales < 2)
-			return;
-		const double s = exp(gNav.scaleY * g.segY + gNav.scaleX * g.segX);
-		double cx, cy;
-		PivotFor(gNav.pivot(), st, g.basePx, g.basePy, g.cursorX, g.cursorY, cx, cy);
-		st.ratio = g.baseRatio * s;
-		st.px = cx + s * (g.basePx - cx);
-		st.py = cy + s * (g.basePy - cy);
-	}
-}
+static double gFps = 0, gMagentaShare = 0, gModelPixels = 0;
 
 static bool CursorOverOverlay(POINT pt, const OverlayState& st)
 {
@@ -803,264 +367,65 @@ static bool ZBrushInFront()
 	return pid == GetCurrentProcessId();
 }
 
+// A mouse button is down (ZBrush turns, pans and zooms only then, or in the
+// snap animation just after).
+static bool Dragging()
+{
+	return ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) | GetAsyncKeyState(VK_MBUTTON)) & 0x8000) != 0;
+}
+
 // Adjust Image: while on, mouse buttons on the canvas go to the image (ZBrush
 // does not see them): drag inside it to move it, drag a corner (or drag with
 // the right button) to scale it about its centre, click off it to finish.
+// A low-level mouse and keyboard hook takes them, on its own thread so
+// ZBrush's drawing never delays the system's input: ZBrush reads the buttons'
+// state as well as their messages, and only a low-level hook keeps both from
+// it.
 static volatile bool gAdjust = false;
-// Mouse buttons held, and when one last went down or up (the camera only
-// turns while one is held, or in the snap animation just after).
-static volatile LONG gButtonsDown = 0;
-static volatile DWORD gLastButtonAt = 0;
-static volatile bool gAdjustEscape = false;  // Esc pressed or clicked off the image: the overlay turns Adjust Image off
+static volatile bool gAdjustEscape = false;  // Esc pressed or clicked off the image: the worker turns Adjust Image off
 static bool gAdjustEatUp = false;  // the click that ended Adjust Image: ZBrush sees neither its down nor its up
-static volatile LONG gAdjustUndoKey = 0;  // Ctrl+Z 1 (undo), 2 (redo): the key hook asks, the overlay does it
+static volatile LONG gAdjustUndoKey = 0;  // Ctrl+Z 1 (undo), 2 (redo): the key hook asks, the worker does it
+static HHOOK gMouseHook = nullptr, gKeyHook = nullptr;
 static bool AdjustMouse(WPARAM wp, POINT pt);
-static bool CanvasCursor(HCURSOR cur);
+static bool CanvasAt(POINT screen);
 
 static LRESULT CALLBACK MouseHook(int code, WPARAM wp, LPARAM lp)
 {
-	if (code != HC_ACTION)
+	if (code != HC_ACTION || (!gAdjust && !gAdjustEatUp))
 		return CallNextHookEx(gMouseHook, code, wp, lp);
 	const MSLLHOOKSTRUCT* m = reinterpret_cast<const MSLLHOOKSTRUCT*>(lp);
-	++gHookEvents;
-	if (wp != WM_MOUSEMOVE && wp != WM_MOUSEWHEEL && wp != WM_MOUSEHWHEEL) {
-		gLastButtonAt = GetTickCount();
-		if (wp == WM_LBUTTONDOWN || wp == WM_RBUTTONDOWN || wp == WM_MBUTTONDOWN)
-			++gButtonsDown;
-		else if ((wp == WM_LBUTTONUP || wp == WM_RBUTTONUP || wp == WM_MBUTTONUP) && gButtonsDown > 0)
-			--gButtonsDown;
-	}
-	const bool alt = gAltDown, ctrl = gCtrlDown;
+	bool eaten = false;
 	EnterCriticalSection(&gOverlayLock);
 	if (gAdjustEatUp && (wp == WM_LBUTTONUP || wp == WM_RBUTTONUP)) {
 		gAdjustEatUp = false;
-		LeaveCriticalSection(&gOverlayLock);
-		return 1;
-	}
-	if (gAdjust) {
-		const bool eaten = AdjustMouse(wp, m->pt);
-		LeaveCriticalSection(&gOverlayLock);
-		return eaten ? 1 : CallNextHookEx(gMouseHook, code, wp, lp);
-	}
-	Gesture& g = gGesture;
-	switch (wp) {
-	case WM_LBUTTONDOWN:
-	case WM_RBUTTONDOWN:
-		if (!g.active && gKeyState == 1 && ZBrushInFront() && CursorOverOverlay(m->pt, gOverlay)) {
-			g = Gesture();
-			g.active = true;
-			g.right = wp == WM_RBUTTONDOWN;
-			g.classify = !g.right;
-			g.down = g.last = m->pt;
-			g.ratio0 = g.baseRatio = gOverlay.ratio;
-			g.px0 = g.basePx = gOverlay.px;
-			g.py0 = g.basePy = gOverlay.py;
-		}
-		break;
-	case WM_MOUSEMOVE:
-		if (g.active && g.mode != kDragIgnore) {
-			const double dx = m->pt.x - g.last.x, dy = m->pt.y - g.last.y;
-			g.last = m->pt;
-			if (alt)
-				g.altSeen = true;
-			int mode;
-			if (alt)
-				mode = kDragMove;
-			else if ((g.right && ctrl) || g.altSeen)
-				mode = kDragScale;
-			else
-				mode = kDragNone;  // rotation
-			if (mode != g.mode) {
-				// A new segment starts from the layout predicted so far.
-				g.mode = mode;
-				g.baseRatio = gOverlay.ratio;
-				g.basePx = gOverlay.px;
-				g.basePy = gOverlay.py;
-				g.segX = g.segY = 0;
-				g.cursorX = (m->pt.x - gOverlay.screenX) / gOverlay.pixelsPerDoc;
-				g.cursorY = (m->pt.y - gOverlay.screenY) / gOverlay.pixelsPerDoc;
-				if (mode == kDragScale && ++g.scaleSegments == 1) {
-					g.scaleBasePx = g.basePx;
-					g.scaleBasePy = g.basePy;
-					g.scaleCursorX = g.cursorX;
-					g.scaleCursorY = g.cursorY;
-				}
-			}
-			g.segX += dx;
-			g.segY += dy;
-			if (mode == kDragMove) {
-				g.moveX += dx;
-				g.moveY += dy;
-				if (g.scaleSegments > 0 && (dx != 0 || dy != 0))
-					g.movedAfterScale = true;
-			} else if (mode == kDragScale) {
-				g.scaleDx += dx;
-				g.scaleDy += dy;
-			} else if (dx != 0 || dy != 0) {
-				g.rotated = true;
-			}
-			Predict();
-		}
-		break;
-	case WM_LBUTTONUP:
-	case WM_RBUTTONUP:
-		if (g.active) {
-			g.active = false;
-			gDragEndAt = GetTickCount();
-			g.kind =g.mode == kDragIgnore ? kKindSculpt : (g.scaleSegments > 0 || g.observedZoom) ? kKindScale :
-				(g.moveX != 0 || g.moveY != 0) ? kKindMove : g.rotated ? kKindRotate : kKindNone;
-			gLastKind = g.kind;
-			g.done = g.kind == kKindMove || g.kind == kKindScale || g.kind == kKindRotate;
-			if (g.done) {
-				// Waits for Live's exact values. Two navigation drags before
-				// they come cannot be told apart, so that one is not learned.
-				gPendingCount = gPending.done ? gPendingCount + 1 : 1;
-				gPending = g;
-				gStaleSets = 0;
-			}
-			if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-				fprintf(f, "%lu drag kind %d right %d alt %d scaleSegs %d move %.0f %.0f scale %.0f %.0f predicted %.5f %.2f %.2f\n", GetTickCount(),
-					g.kind, g.right, g.altSeen, g.scaleSegments, g.moveX, g.moveY, g.scaleDx, g.scaleDy,
-					gOverlay.ratio, gOverlay.px, gOverlay.py);
-				fclose(f);
-			}
-		}
-		break;
+		eaten = true;
+	} else if (gAdjust) {
+		eaten = AdjustMouse(wp, m->pt);
 	}
 	LeaveCriticalSection(&gOverlayLock);
-	return CallNextHookEx(gMouseHook, code, wp, lp);
+	return eaten ? 1 : CallNextHookEx(gMouseHook, code, wp, lp);
 }
 
-// Called by RSOverlaySet with Live's exact values after a drag: compares
-// them with what the drag predicted and updates the navigation model.
-// Caller holds the lock.
-static void Learn(double ratio, double px, double py)
-{
-	Gesture& g = gPending;
-	if (!g.done)
-		return;
-	g.done = false;
-	const bool single = gPendingCount == 1;
-	gPendingCount = 0;
-	const double k = gOverlay.pixelsPerDoc;
-	const double s = ratio / g.ratio0;
-	// Every drag is logged, so ZBrush's behaviour can be checked.
-	if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-		fprintf(f, "%lu exact kind %d right %d alt %d scaleSegs %d move %.0f %.0f scale %.0f %.0f afterScaleMove %d "
-			"start %.5f %.2f %.2f predicted %.5f %.2f %.2f exact %.5f %.2f %.2f k %.4f\n", GetTickCount(),
-			g.kind, g.right, g.altSeen, g.scaleSegments, g.moveX, g.moveY, g.scaleDx, g.scaleDy, g.movedAfterScale,
-			g.ratio0, g.px0, g.py0, gOverlay.ratio, gOverlay.px, gOverlay.py, ratio, px, py, k);
-		fclose(f);
-	}
-	if (g.kind == kKindRotate) {
-		// Whatever rotating moved the model goes into the offset, so the
-		// reference stays put (with ZBrush's memory read, OverlayStep does it).
-		if (single && !gMemLocked) {
-			gOverlay.offX += (px - g.px0) / ratio;
-			gOverlay.offY += (py - g.py0) / ratio;
-		}
-		return;
-	}
-	if (!single)
-		return;
-	if (g.scaleSegments == 0) {
-		// Move only: gain along the direction moved.
-		const double mx = g.moveX / k, my = g.moveY / k, len2 = mx * mx + my * my;
-		if (len2 * k * k > 400 && fabs(s - 1) < 0.01) {
-			const double gain = ((px - g.px0) * mx + (py - g.py0) * my) / len2;
-			if (fabs(gain) > 0.05 && fabs(gain) < 20) {
-				++gNav.moves;
-				const double w = gNav.moves < 5 ? 1.0 / gNav.moves : 0.2;
-				gNav.panGain += w * (gain - gNav.panGain);
-			}
-		}
-	} else if (g.scaleSegments == 1 && s > 0.01 && s < 100 && fabs(g.scaleDx) + fabs(g.scaleDy) > 20) {
-		// Scale gain: least squares, with a weak prior towards no scaling.
-		const double l = log(s);
-		gNav.syy += g.scaleDy * g.scaleDy;
-		gNav.sxx += g.scaleDx * g.scaleDx;
-		gNav.sxy += g.scaleDx * g.scaleDy;
-		gNav.sly += l * g.scaleDy;
-		gNav.slx += l * g.scaleDx;
-		const double ridge = 100;
-		const double a = gNav.syy + ridge, b = gNav.sxy, d = gNav.sxx + ridge;
-		const double det = a * d - b * b;
-		if (det > 0) {
-			gNav.scaleY = (gNav.sly * d - gNav.slx * b) / det;
-			gNav.scaleX = (gNav.slx * a - gNav.sly * b) / det;
-		}
-		++gNav.scales;
-		// Pivot: the fixed point of the observed scale, from where the model
-		// was when scaling began. Only from drags with no move after it.
-		if (fabs(s - 1) > 0.03 && !g.movedAfterScale) {
-			const double bx = g.scaleBasePx, by = g.scaleBasePy;
-			for (int i = 0; i < kPivotCount; ++i) {
-				double hx, hy;
-				PivotFor(i, gOverlay, bx, by, g.scaleCursorX, g.scaleCursorY, hx, hy);
-				// Error of the position this pivot would have predicted (the
-				// learned point as it stood before this drag).
-				const double ex = hx + s * (bx - hx) - px, ey = hy + s * (by - hy) - py;
-				gNav.pivotError[i] += sqrt(ex * ex + ey * ey);
-			}
-			const double cx = (px - s * bx) / (1 - s), cy = (py - s * by) / (1 - s);
-			gNav.learnedX += (cx - gNav.learnedX) / (gNav.pivotSamples + 1);
-			gNav.learnedY += (cy - gNav.learnedY) / (gNav.pivotSamples + 1);
-			++gNav.pivotSamples;
-		}
-	}
-	SaveNav();
-}
-
-// Tracks Alt and Ctrl as the mouse hook sees events, in order.
 static LRESULT CALLBACK KeyHook(int code, WPARAM wp, LPARAM lp)
 {
-	if (code == HC_ACTION) {
+	if (code == HC_ACTION && gAdjust) {
 		const KBDLLHOOKSTRUCT* k = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lp);
 		const bool down = wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN;
-		switch (k->vkCode) {
-		case VK_MENU: case VK_LMENU: case VK_RMENU: gAltDown = down; break;
-		case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL: gCtrlDown = down; break;
-		case VK_ESCAPE: if (down && gAdjust) gAdjustEscape = true; break;
-		case 'Z':
-		case 'Y':
-			// Adjust Image's own undo and redo, which ZBrush does not see (its
-			// undo would take back sculpting instead).
-			if (gAdjust && gCtrlDown && ZBrushInFront()) {
-				if (down)
-					gAdjustUndoKey = k->vkCode == 'Y' || (GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 2 : 1;
-				return 1;
-			}
-			break;
+		if (k->vkCode == VK_ESCAPE && down)
+			gAdjustEscape = true;
+		// Adjust Image's own undo and redo, which ZBrush does not see (its
+		// undo would take back sculpting instead).
+		if ((k->vkCode == 'Z' || k->vkCode == 'Y') && (GetAsyncKeyState(VK_CONTROL) & 0x8000) && ZBrushInFront()) {
+			if (down)
+				gAdjustUndoKey = k->vkCode == 'Y' || (GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 2 : 1;
+			return 1;
 		}
 	}
 	return CallNextHookEx(gKeyHook, code, wp, lp);
 }
 
-#ifdef RS_TEST_HIDE_CAPTURE
-// Test builds: text "event x y alt ctrl" feeds one input event to the hooks
-// (event 0 move, 1 left down, 2 left up, 3 right down, 4 right up).
-ZFUNC RSTestInput(char* text, double, char*, int, char*, int, char**)
-{
-	int e, x, y, alt, ctrl;
-	if (!text || sscanf(text, "%d %d %d %d %d", &e, &x, &y, &alt, &ctrl) != 5)
-		return -1;
-	gAltDown = alt != 0;
-	gCtrlDown = ctrl != 0;
-	static const WPARAM kinds[] = {WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP};
-	MSLLHOOKSTRUCT m = {};
-	m.pt.x = x;
-	m.pt.y = y;
-	// 2 when the hook kept the event from ZBrush.
-	return MouseHook(HC_ACTION, kinds[e], reinterpret_cast<LPARAM>(&m)) == 1 ? 2 : 1;
-}
-#endif
-
-// The hooks run on their own thread so the overlay's redraws never delay the
-// system's input.
 static DWORD WINAPI HookThread(LPVOID)
 {
-	NoteOwnStack(1);
-	PhysicalPixels physical;
 	gKeyHook = SetWindowsHookExW(WH_KEYBOARD_LL, KeyHook, GetModuleHandleW(nullptr), 0);
 	gMouseHook = SetWindowsHookExW(WH_MOUSE_LL, MouseHook, GetModuleHandleW(nullptr), 0);
 	MSG msg;
@@ -1335,12 +700,11 @@ static bool AdjustMouse(WPARAM wp, POINT pt)
 		double x0, y0, w, h;
 		if (gAdjustDrag || !ZBrushInFront() || !CursorOverOverlay(pt, st) || !ImageRect(st, x0, y0, w, h))
 			return false;
-		// ZBrush's menus and popups over the canvas show an interface cursor:
-		// those clicks go to ZBrush. Every other click on the canvas is
-		// Adjust Image's, so ZBrush never turns the camera (or sculpts) while
-		// it is on, the model included.
-		CURSORINFO ci = {sizeof(ci)};
-		if (GetCursorInfo(&ci) && !CanvasCursor((ci.flags & CURSOR_SHOWING) ? ci.hCursor : nullptr))
+		// ZBrush's menus and popups over the canvas: those clicks go to
+		// ZBrush. Every other click on the canvas is Adjust Image's, so ZBrush
+		// never turns the camera (or sculpts) while it is on, the model
+		// included.
+		if (!CanvasAt(pt))
 			return false;
 		// Overlay pixels from here on.
 		const double mx = pt.x - st.screenX, my = pt.y - st.screenY;
@@ -1460,9 +824,8 @@ static bool AdjustUndo(bool redo)
 }
 
 // One step of drawing a layer: a rectangle filled (replacing what is there),
-// or an image drawn over what is there, clipped to the rectangle. The CPU
-// runs the steps on a Buffer32 (RunOps), the GPU draws the same list
-// (GpuOverlay::DrawOps), so both show the same.
+// or an image drawn over what is there, clipped to the rectangle, run on a
+// Buffer32 (RunOps).
 struct DrawOp {
 	bool image = false;
 	int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
@@ -1582,16 +945,12 @@ static int gCellZoomOut = 200;
 static bool gPerspFor[2] = {false, true};
 static const double kPanelShare = 0.35;  // of the canvas width
 
-// The part of the document ZBrush shows (overlay pixels, x1 and y1 past the
-// end): a document larger than ZBrush's viewport has its edges under ZBrush's
-// interface. Learned from where the background (magenta) is seen; empty
-// until then, which means the whole document.
+// The part of the document ZBrush's canvas shows (overlay pixels, x1 and y1
+// past the end): a document larger than ZBrush's view has its edges under
+// ZBrush's interface. ZBrush's view rect (NativeLayout); empty until the
+// first blit, which means the whole document.
 static int gViewX0 = 0, gViewY0 = 0, gViewX1 = 0, gViewY1 = 0;
 static bool gRedrawPending = false;
-// ZBrush's view gizmo (the head and axes) in the viewport's top right
-// corner, which outlines leave out: its bottom in overlay pixels, 0 until
-// seen.
-static int gGizmoBottom = 0;
 
 static void ViewportRect(int w, int h, int& x0, int& y0, int& x1, int& y1)
 {
@@ -1625,11 +984,6 @@ static int ActiveViewSlot();
 // While held, CameraAxes gives every caller its first reading.
 static bool gAxesHold = false, gAxesHeldSet = false;
 static double gAxesHeld[3][3];
-// A Persp turn's pan, zoom and eye from ZBrush's orbit (OrbitPan); the
-// surface point the cells last showed, where the orbit is first looked for.
-static void OrbitPan(OverlayState& st);
-static bool gOrbitOn = false, gFocusOk = false;
-static double gOrbitEye = 0, gFocusG[3] = {};
 
 template <typename Fn>
 static void ParallelRows(int y0, int y1, const Fn& fn);
@@ -1834,10 +1188,6 @@ static void RunOps(Buffer32& b, const std::vector<DrawOp>& ops)
 			FillRect(b, o.x0, o.y0, o.x1, o.y1, o.argb);
 }
 
-// The GPU draws the reference layer when it composites (defined with it).
-// Returns false when the CPU has to.
-static bool GpuDrawRef(int w, int h, const std::vector<DrawOp>& ops);
-
 // One view for a panel cell: the canvas as Classic would show it (that
 // view's image placed by the camera) on a w x h overlay, and how many screen
 // pixels it shows per pixel of the image.
@@ -1894,16 +1244,17 @@ static void DrawPanelCell(const PanelCell& c, double s, int w, int h, int x0, in
 	ImageOp(ops, *c.levels, ox + c.ix * s, oy + c.iy * s, c.iw * s, c.ih * s, x0, y0, x0 + cw, y0 + ch, 255, c.rot);
 }
 
-// Builds gRefLayer: what replaces the key colour (Classic: the reference,
-// transparent black elsewhere; PureRef: the background colour, and the panel,
-// which Composite shows over the model). Returns false if the overlay is off.
+// Builds gRefLayer (premultiplied, overlay pixels): what shows over the empty
+// canvas (Classic: the reference, transparent black elsewhere; PureRef: the
+// background colour, and the panel, which ComposeRows shows over the model
+// too). Returns false if the overlay is off.
 static bool BuildRefLayer(const OverlayState& st)
 {
 	if (!st.visible || st.docW < 1 || st.docH < 1)
 		return false;
 	const int w = static_cast<int>(st.docW * st.pixelsPerDoc + 0.5);
 	const int h = static_cast<int>(st.docH * st.pixelsPerDoc + 0.5);
-	if (!gRefLayer.Resize(w, h) || !gCapture.Resize(w, h) || !gOutput.Resize(w, h))
+	if (!gRefLayer.Resize(w, h))
 		return false;
 	const std::vector<Level>* levels = LevelsFor(gOverlayPath);
 	gImgW = levels ? (*levels)[0].w : 0;
@@ -1921,14 +1272,10 @@ static bool BuildRefLayer(const OverlayState& st)
 			// Both cells from one reading of the rotation: each read its own,
 			// and a turn's step between them put the two at different angles
 			// (build 217; one reading from build 218).
-			// Through a Persp turn ZBrush's pan and zoom from that rotation too
-			// (OrbitPan).
 			gAxesHold = true;
 			gAxesHeldSet = false;
-			OverlayState so = st;
-			OrbitPan(so);
-			const PanelCell cells[2] = {PlanPanelCell(so, gMultiA), PlanPanelCell(so, gMultiB)};
-			gAxesHold = gOrbitOn = false;
+			const PanelCell cells[2] = {PlanPanelCell(st, gMultiA), PlanPanelCell(st, gMultiB)};
+			gAxesHold = false;
 			const double s = PanelScale(cells, 2);
 			DrawPanelCell(cells[0], s, w, h, px, py, pw, hh, ops);
 			DrawPanelCell(cells[1], s, w, h, px, py + hh, pw, ph - hh, ops);
@@ -1936,10 +1283,8 @@ static bool BuildRefLayer(const OverlayState& st)
 		} else {
 			gAxesHold = true;
 			gAxesHeldSet = false;
-			OverlayState so = st;
-			OrbitPan(so);
-			const PanelCell cell = PlanPanelCell(so, ActiveViewSlot());
-			gAxesHold = gOrbitOn = false;
+			const PanelCell cell = PlanPanelCell(st, ActiveViewSlot());
+			gAxesHold = false;
 			DrawPanelCell(cell, PanelScale(&cell, 1), w, h, px, py, pw, ph, ops);
 		}
 	} else {
@@ -1949,1762 +1294,9 @@ static bool BuildRefLayer(const OverlayState& st)
 		if (levels && ImageRect(st, x0, y0, dispW, dispH))
 			ImageOp(ops, *levels, x0, y0, dispW, dispH, 0, 0, w, h, st.alpha, st.imgRot);
 	}
-	if (!GpuDrawRef(w, h, ops))
-		RunOps(gRefLayer, ops);
+	RunOps(gRefLayer, ops);
 	return true;
 }
-
-// Shows a CPU-drawn overlay through the GPU's window (defined with it).
-// Returns false when the overlay is a layered window drawn by the CPU.
-static bool GpuPresentBuffer(const OverlayState& st, Buffer32& buf);
-
-static void Present(HWND wnd, const OverlayState& st, Buffer32& buf, BYTE alpha)
-{
-	if (GpuPresentBuffer(st, buf))
-		return;
-	POINT dst = {static_cast<LONG>(st.screenX), static_cast<LONG>(st.screenY)};
-	SIZE size = {buf.w, buf.h};
-	POINT src = {0, 0};
-	BLENDFUNCTION blend = {AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA};
-	UpdateLayeredWindow(wnd, nullptr, &dst, &size, buf.dc, &src, 0, &blend, ULW_ALPHA);
-	if (!IsWindowVisible(wnd))
-		ShowWindow(wnd, SW_SHOWNOACTIVATE);
-}
-
-// Screen capture with DXGI desktop duplication: frames arrive as soon as the
-// desktop changes and copying them is cheap. Falls back to BitBlt (polled)
-// when it cannot be set up.
-struct Duplicator {
-	ID3D11Device* device = nullptr;
-	ID3D11DeviceContext* context = nullptr;
-	IDXGIOutputDuplication* dup = nullptr;
-	ID3D11Texture2D* staging = nullptr;
-	RECT output = {0, 0, 0, 0};   // the duplicated monitor, screen pixels
-	RECT region = {0, 0, 0, 0};   // what the staging texture holds
-	std::vector<RECT> dirty;      // the last frame's changed rectangles
-	bool failed = false;
-
-	void Release()
-	{
-		if (staging) staging->Release();
-		if (dup) dup->Release();
-		if (context) context->Release();
-		if (device) device->Release();
-		staging = nullptr;
-		dup = nullptr;
-		context = nullptr;
-		device = nullptr;
-	}
-
-	// Sets up duplication of the monitor containing (x, y).
-	bool Init(int x, int y)
-	{
-		Release();
-		IDXGIFactory1* factory = nullptr;
-		if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))))
-			return false;
-		bool ok = false;
-		IDXGIAdapter1* adapter = nullptr;
-		for (UINT a = 0; !ok && factory->EnumAdapters1(a, &adapter) != DXGI_ERROR_NOT_FOUND; ++a) {
-			IDXGIOutput* out = nullptr;
-			for (UINT o = 0; !ok && adapter->EnumOutputs(o, &out) != DXGI_ERROR_NOT_FOUND; ++o) {
-				DXGI_OUTPUT_DESC desc;
-				out->GetDesc(&desc);
-				const RECT& r = desc.DesktopCoordinates;
-				if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) {
-					IDXGIOutput1* out1 = nullptr;
-					if (SUCCEEDED(D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
-							D3D11_SDK_VERSION, &device, nullptr, &context)) &&
-						SUCCEEDED(out->QueryInterface(__uuidof(IDXGIOutput1), reinterpret_cast<void**>(&out1))) &&
-						SUCCEEDED(out1->DuplicateOutput(device, &dup))) {
-						output = r;
-						ok = true;
-					}
-					if (out1)
-						out1->Release();
-				}
-				out->Release();
-			}
-			adapter->Release();
-		}
-		factory->Release();
-		if (!ok)
-			Release();
-		return ok;
-	}
-
-	// Waits up to timeout ms for a new desktop frame and copies the screen
-	// rectangle (sx, sy, w, h) into dst. Returns 1 for a new frame, 0 if none
-	// came, -1 if duplication failed.
-	int Grab(int sx, int sy, int w, int h, Buffer32& dst, UINT timeout)
-	{
-		if (!dup)
-			return -1;
-		DXGI_OUTDUPL_FRAME_INFO info;
-		IDXGIResource* res = nullptr;
-		HRESULT hr = dup->AcquireNextFrame(timeout, &info, &res);
-		if (hr == DXGI_ERROR_WAIT_TIMEOUT)
-			return 0;
-		if (FAILED(hr)) {
-			// Access lost (mode change, secure desktop): set up again next time.
-			Release();
-			return -1;
-		}
-		// The part of the rectangle on this monitor, in the monitor's pixels.
-		const int left = sx > output.left ? sx : output.left, top = sy > output.top ? sy : output.top;
-		const int right = sx + w < output.right ? sx + w : output.right, bottom = sy + h < output.bottom ? sy + h : output.bottom;
-		// Nothing to do when only the mouse pointer moved (no new image) or
-		// nothing under the overlay changed: hovering ZBrush's menus or
-		// anything else on screen then costs no copy and no composite. Once
-		// a frame of this rectangle has been taken; the first always is.
-		const bool fresh = !staging || region.left != left || region.top != top || region.right != right || region.bottom != bottom;
-		bool under = info.LastPresentTime.QuadPart != 0 || fresh;
-		if (under && !fresh) {
-			UINT need = 0;
-			dirty.resize(64);
-			HRESULT dr = dup->GetFrameDirtyRects(static_cast<UINT>(dirty.size() * sizeof(RECT)), dirty.data(), &need);
-			if (dr == DXGI_ERROR_MORE_DATA) {
-				dirty.resize(need / sizeof(RECT) + 1);
-				dr = dup->GetFrameDirtyRects(static_cast<UINT>(dirty.size() * sizeof(RECT)), dirty.data(), &need);
-			}
-			UINT moveNeed = 0;
-			DXGI_OUTDUPL_MOVE_RECT mv[1];
-			const HRESULT mr = dup->GetFrameMoveRects(sizeof(mv), mv, &moveNeed);
-			if (SUCCEEDED(dr) && SUCCEEDED(mr) && moveNeed == 0) {
-				under = false;
-				for (UINT k = 0; k < need / sizeof(RECT); ++k) {
-					const RECT& d = dirty[k];
-					if (d.left + output.left < right && d.right + output.left > left && d.top + output.top < bottom && d.bottom + output.top > top) {
-						under = true;
-						break;
-					}
-				}
-			}
-		}
-		if (!under) {
-			res->Release();
-			dup->ReleaseFrame();
-			return 0;
-		}
-		ID3D11Texture2D* frame = nullptr;
-		res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&frame));
-		res->Release();
-		int result = 0;
-		if (frame && right > left && bottom > top) {
-			const int cw = right - left, ch = bottom - top;
-			if (!staging || region.right - region.left != cw || region.bottom - region.top != ch) {
-				if (staging)
-					staging->Release();
-				staging = nullptr;
-				D3D11_TEXTURE2D_DESC fd;
-				frame->GetDesc(&fd);
-				D3D11_TEXTURE2D_DESC td = {};
-				td.Width = cw;
-				td.Height = ch;
-				td.MipLevels = 1;
-				td.ArraySize = 1;
-				td.Format = fd.Format;
-				td.SampleDesc.Count = 1;
-				td.Usage = D3D11_USAGE_STAGING;
-				td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-				device->CreateTexture2D(&td, nullptr, &staging);
-			}
-			region = {left, top, right, bottom};
-			if (staging) {
-				D3D11_BOX box = {static_cast<UINT>(left - output.left), static_cast<UINT>(top - output.top), 0,
-					static_cast<UINT>(right - output.left), static_cast<UINT>(bottom - output.top), 1};
-				context->CopySubresourceRegion(staging, 0, 0, 0, 0, frame, 0, &box);
-				D3D11_MAPPED_SUBRESOURCE map;
-				if (SUCCEEDED(context->Map(staging, 0, D3D11_MAP_READ, 0, &map))) {
-					if (cw != w || ch != h)
-						memset(dst.bits, 0, static_cast<size_t>(w) * h * 4);
-					for (int y = 0; y < ch; ++y)
-						memcpy(dst.bits + (static_cast<size_t>(top - sy + y) * w + (left - sx)) * 4,
-							static_cast<BYTE*>(map.pData) + static_cast<size_t>(y) * map.RowPitch, cw * 4);
-					context->Unmap(staging, 0);
-					result = 1;
-				}
-			}
-		}
-		if (frame)
-			frame->Release();
-		dup->ReleaseFrame();
-		return result;
-	}
-};
-
-static Duplicator gDup;
-
-// Capture of ZBrush's own window (Windows Graphics Capture): it shows ZBrush
-// without the overlay, so the overlay need not be hidden from screen capture
-// (screenshots show it). Frames come when ZBrush draws.
-struct WindowCapture {
-	ID3D11Device* device = nullptr;
-	ID3D11DeviceContext* context = nullptr;
-	ID3D11Texture2D* staging = nullptr;
-	int stagingW = 0, stagingH = 0;
-	HWND target = nullptr;
-	HANDLE arrived = nullptr;
-	winrt::Windows::Graphics::Capture::GraphicsCaptureItem item{nullptr};
-	winrt::Windows::Graphics::Capture::Direct3D11CaptureFramePool pool{nullptr};
-	winrt::Windows::Graphics::Capture::GraphicsCaptureSession session{nullptr};
-	winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice rtDevice{nullptr};
-	winrt::Windows::Graphics::SizeInt32 size{0, 0};
-
-	void Release()
-	{
-		try {
-			if (session)
-				session.Close();
-			if (pool)
-				pool.Close();
-		} catch (...) {
-		}
-		session = nullptr;
-		pool = nullptr;
-		item = nullptr;
-		rtDevice = nullptr;
-		if (staging) staging->Release();
-		if (context) context->Release();
-		if (device) device->Release();
-		staging = nullptr;
-		context = nullptr;
-		device = nullptr;
-		stagingW = stagingH = 0;
-	}
-
-	bool Init(HWND wnd)
-	{
-		using namespace winrt::Windows::Graphics::Capture;
-		using winrt::Windows::Graphics::DirectX::DirectXPixelFormat;
-		Release();
-		target = wnd;
-		if (!arrived)
-			arrived = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-		try {
-			winrt::init_apartment(winrt::apartment_type::multi_threaded);
-		} catch (...) {
-		}
-		try {
-			if (!GraphicsCaptureSession::IsSupported())
-				return false;
-			if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
-					D3D11_SDK_VERSION, &device, nullptr, &context))) {
-				Release();
-				return false;
-			}
-			IDXGIDevice* dxgi = nullptr;
-			device->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgi));
-			winrt::com_ptr<::IInspectable> insp;
-			const HRESULT hr = dxgi ? CreateDirect3D11DeviceFromDXGIDevice(dxgi, insp.put()) : E_FAIL;
-			if (dxgi)
-				dxgi->Release();
-			if (FAILED(hr)) {
-				Release();
-				return false;
-			}
-			rtDevice = insp.as<winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice>();
-			auto interop = winrt::get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
-			if (FAILED(interop->CreateForWindow(wnd, winrt::guid_of<GraphicsCaptureItem>(), winrt::put_abi(item))) || !item) {
-				Release();
-				return false;
-			}
-			size = item.Size();
-			pool = Direct3D11CaptureFramePool::CreateFreeThreaded(rtDevice, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size);
-			HANDLE ev = arrived;
-			pool.FrameArrived([ev](auto&&, auto&&) { SetEvent(ev); });
-			session = pool.CreateCaptureSession(item);
-			try {
-				session.IsCursorCaptureEnabled(false);
-			} catch (...) {
-			}
-			// Every frame ZBrush draws (Windows 11 24H2 and later limit the
-			// rate otherwise; build 112 saw at most 32 a second).
-			try {
-				session.MinUpdateInterval(std::chrono::milliseconds(1));
-			} catch (...) {
-			}
-			// No yellow border around ZBrush while it is captured.
-			try {
-				GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless).get();
-				session.IsBorderRequired(false);
-			} catch (...) {
-			}
-			session.StartCapture();
-			return true;
-		} catch (...) {
-			Release();
-			return false;
-		}
-	}
-
-	// As Duplicator::Grab: waits up to timeout ms for a new frame of ZBrush's
-	// window and copies the screen rectangle (sx, sy, w, h) from it; into
-	// gpuDst too (a w x h texture on this device) when the window covers it
-	// all, setting *gpuCopied.
-	int Grab(int sx, int sy, int w, int h, Buffer32& dst, DWORD timeout, ID3D11Texture2D* gpuDst = nullptr, bool* gpuCopied = nullptr)
-	{
-		using winrt::Windows::Graphics::DirectX::DirectXPixelFormat;
-		if (!session)
-			return -1;
-		if (!IsWindow(target)) {
-			Release();
-			return -1;
-		}
-		try {
-			winrt::Windows::Graphics::Capture::Direct3D11CaptureFrame frame{nullptr};
-			for (int pass = 0; pass < 2 && !frame; ++pass) {
-				// The latest frame: older ones waiting are dropped.
-				for (auto next = pool.TryGetNextFrame(); next; next = pool.TryGetNextFrame()) {
-					if (frame)
-						frame.Close();
-					frame = next;
-				}
-				if (!frame && pass == 0)
-					WaitForSingleObject(arrived, timeout);
-			}
-			if (!frame)
-				return 0;
-			const auto cs = frame.ContentSize();
-			if (cs.Width != size.Width || cs.Height != size.Height) {
-				size = cs;
-				pool.Recreate(rtDevice, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size);
-			}
-			auto access = frame.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
-			winrt::com_ptr<ID3D11Texture2D> tex;
-			access->GetInterface(__uuidof(ID3D11Texture2D), tex.put_void());
-			// The frame is the window's visible bounds.
-			RECT wr;
-			if (FAILED(DwmGetWindowAttribute(target, DWMWA_EXTENDED_FRAME_BOUNDS, &wr, sizeof(wr))))
-				GetWindowRect(target, &wr);
-			D3D11_TEXTURE2D_DESC td;
-			tex->GetDesc(&td);
-			const int fw = std::min(static_cast<int>(td.Width), cs.Width), fh = std::min(static_cast<int>(td.Height), cs.Height);
-			const int left = std::max(sx, static_cast<int>(wr.left)), top = std::max(sy, static_cast<int>(wr.top));
-			const int right = std::min(sx + w, static_cast<int>(wr.left) + fw), bottom = std::min(sy + h, static_cast<int>(wr.top) + fh);
-			int result = 0;
-			if (right > left && bottom > top) {
-				const int cw = right - left, ch = bottom - top;
-				if (!staging || stagingW != cw || stagingH != ch) {
-					if (staging)
-						staging->Release();
-					staging = nullptr;
-					D3D11_TEXTURE2D_DESC sd = {};
-					sd.Width = cw;
-					sd.Height = ch;
-					sd.MipLevels = 1;
-					sd.ArraySize = 1;
-					sd.Format = td.Format;
-					sd.SampleDesc.Count = 1;
-					sd.Usage = D3D11_USAGE_STAGING;
-					sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-					device->CreateTexture2D(&sd, nullptr, &staging);
-					stagingW = cw;
-					stagingH = ch;
-				}
-				if (staging) {
-					D3D11_BOX box = {static_cast<UINT>(left - wr.left), static_cast<UINT>(top - wr.top), 0,
-						static_cast<UINT>(right - wr.left), static_cast<UINT>(bottom - wr.top), 1};
-					context->CopySubresourceRegion(staging, 0, 0, 0, 0, tex.get(), 0, &box);
-					if (gpuDst && gpuCopied && cw == w && ch == h) {
-						context->CopySubresourceRegion(gpuDst, 0, 0, 0, 0, tex.get(), 0, &box);
-						*gpuCopied = true;
-					}
-					D3D11_MAPPED_SUBRESOURCE map;
-					if (SUCCEEDED(context->Map(staging, 0, D3D11_MAP_READ, 0, &map))) {
-						if (cw != w || ch != h)
-							memset(dst.bits, 0, static_cast<size_t>(w) * h * 4);
-						for (int y = 0; y < ch; ++y)
-							memcpy(dst.bits + (static_cast<size_t>(top - sy + y) * w + (left - sx)) * 4,
-								static_cast<BYTE*>(map.pData) + static_cast<size_t>(y) * map.RowPitch, cw * 4);
-						context->Unmap(staging, 0);
-						result = 1;
-					}
-				}
-			}
-			frame.Close();
-			return result;
-		} catch (...) {
-			Release();
-			return -1;
-		}
-	}
-};
-
-static WindowCapture gWgc;
-static bool gUseWgc = false;  // the overlay captures ZBrush's window, not the screen
-// The GPU compositor's frame texture (GpuOverlay keeps these): on the window
-// capture's device, the capture copies each frame into it there, so the
-// frame never goes up from the CPU.
-static ID3D11Device* gGpuDev = nullptr;
-static ID3D11Texture2D* gGpuCapTex = nullptr;
-static int gGpuCapW = 0, gGpuCapH = 0;
-static bool gGpuCapFresh = false;
-static double gMagentaShare = 0;  // percent of the overlay that was background
-// The document's background colour on screen, per overlay row (ZBrush's
-// background is flat or a vertical gradient), learned from the frames
-// themselves (LearnRowBackground): a pixel of that colour inside the
-// viewport is background, and the reference replaces it. ZBrush's own
-// background is left as it is, so nothing of the overlay is saved with a
-// project. 0 for a row not learned yet; the colour has 0xFF000000 set.
-static std::vector<uint32_t> gRowBg;
-static DWORD gRowBgAt = 0;
-// The viewport as the calibration capture showed it (where the pattern was
-// seen), applied when the overlay is placed; the viewport is not grown
-// from the background then.
-static int gCalVX0 = 0, gCalVY0 = 0, gCalVX1 = 0, gCalVY1 = 0;
-static bool gViewFixed = false;
-static double gModelPixels = 0;   // pixels of the overlay that were not
-static int gCaptureMethod = 0;  // 2 ZBrush's window, 1 desktop duplication, 0 BitBlt
-static double gFps = 0;
-
-// Fills gCapture with the screen under the overlay. Returns true if it may
-// have changed since the last call.
-static bool Capture(const OverlayState& st)
-{
-	const int w = gCapture.w, h = gCapture.h;
-	const int sx = static_cast<int>(st.screenX), sy = static_cast<int>(st.screenY);
-	if (gUseWgc) {
-		const bool onGpu = gGpuCapTex && gGpuDev && gGpuDev == gWgc.device && gGpuCapW == w && gGpuCapH == h;
-		bool copied = false;
-		const int got = gWgc.Grab(sx, sy, w, h, gCapture, 8, onGpu ? gGpuCapTex : nullptr, &copied);
-		if (got == 1)
-			gGpuCapFresh = copied;  // the GPU's frame is this one too, or must be sent up
-		if (got >= 0) {
-			gCaptureMethod = 2;
-			return got == 1;
-		}
-		// The window capture stopped: the screen is captured instead, which
-		// needs the overlay hidden from it.
-		gUseWgc = false;
-		SetWindowDisplayAffinity(gOverlayWnd, 0x11);
-		return false;
-	}
-	if (!gDup.dup && !gDup.failed) {
-		if (!gDup.Init(sx + w / 2, sy + h / 2))
-			gDup.failed = true;
-	}
-	if (gDup.dup) {
-		const int got = gDup.Grab(sx, sy, w, h, gCapture, 8);
-		if (got == 1)
-			gGpuCapFresh = false;
-		if (got >= 0) {
-			gCaptureMethod = 1;
-			return got == 1;
-		}
-		// Lost: try to set it up again on the next call.
-		return false;
-	}
-	gCaptureMethod = 0;
-#ifdef RS_TEST_HIDE_CAPTURE
-	// Test builds (Wine has no capture exclusion): hide while capturing, and
-	// stay shown long enough between captures for tests to read the screen.
-	Sleep(200);
-	ShowWindow(gOverlayWnd, SW_HIDE);
-	Sleep(60);
-#else
-	Sleep(4);
-#endif
-	HDC screen = GetDC(nullptr);
-	BitBlt(gCapture.dc, 0, 0, w, h, screen, sx, sy, SRCCOPY);
-	ReleaseDC(nullptr, screen);
-	GdiFlush();
-	gGpuCapFresh = false;
-	return true;
-}
-
-// Below this share of magenta (out of 255) a pixel is left as it is. Above
-// it the magenta is replaced, which also removes any magenta tint ZBrush puts
-// on the model.
-static const int kModelBelow = 12;
-
-// ZBrush's other windows (popups, menus, notes) on screen, which the PureRef
-// panel must not cover. Refreshed every 100 ms; each change is logged.
-static std::vector<RECT> gUiRects;
-
-struct UiScan {
-	HWND main;
-	std::vector<RECT> rects;
-	std::string desc;
-};
-
-static BOOL CALLBACK CollectUiWindow(HWND wnd, LPARAM param)
-{
-	UiScan* scan = reinterpret_cast<UiScan*>(param);
-	DWORD pid = 0;
-	GetWindowThreadProcessId(wnd, &pid);
-	if (pid != GetCurrentProcessId() || wnd == gOverlayWnd || wnd == scan->main || !IsWindowVisible(wnd))
-		return TRUE;
-	RECT r;
-	if (!GetWindowRect(wnd, &r) || r.right <= r.left || r.bottom <= r.top)
-		return TRUE;
-	scan->rects.push_back(r);
-	char cls[64] = {0}, line[160];
-	GetClassNameA(wnd, cls, sizeof(cls));
-	snprintf(line, sizeof(line), " [%s %ld %ld %ld %ld]", cls, r.left, r.top, r.right, r.bottom);
-	scan->desc += line;
-	return TRUE;
-}
-
-static void RefreshUiRects()
-{
-	static DWORD at = 0;
-	static std::string lastDesc = "-";
-	const DWORD now = GetTickCount();
-	if (now - at < 100)
-		return;
-	at = now;
-	UiScan scan;
-	scan.main = nullptr;
-	EnumWindows(FindZBrushWindow, reinterpret_cast<LPARAM>(&scan.main));
-	EnumWindows(CollectUiWindow, reinterpret_cast<LPARAM>(&scan));
-	std::string children;
-	if (scan.main) {
-		UiScan kids;
-		kids.main = nullptr;
-		EnumChildWindows(scan.main, CollectUiWindow, reinterpret_cast<LPARAM>(&kids));
-		children = kids.desc;
-	}
-	gUiRects = scan.rects;
-	const std::string desc = scan.desc + " | children" + children;
-	if (desc != lastDesc) {
-		lastDesc = desc;
-		if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-			fprintf(f, "%lu zbrush windows:%s\n", now, desc.c_str());
-			fclose(f);
-		}
-	}
-}
-
-struct Rgb {
-	std::vector<unsigned char> px;  // B, G, R per pixel
-	int w = 0, h = 0;
-	const unsigned char* at(int x, int y) const { return &px[(static_cast<size_t>(y) * w + x) * 3]; }
-};
-
-static bool OnMenu(int x, int y);
-static int MenuAt(int x, int y);
-
-// Whether ZBrush shows its canvas cursor (it draws the brush circle with it)
-// rather than an interface one (over its palettes and menus, also where they
-// lie over the canvas). The handles change every session (nav_log, build
-// 128: canvas 600BFD and EC0467 alternating; over the JRef palette on the
-// canvas 1BD0181, 2F0A51, 10013), so each is judged by its hotspot: a
-// pointer's is near its tip, the canvas cursor's in the middle. No
-// cursor (hidden while sculpting) counts as the canvas. Logged once each.
-static bool CanvasCursor(HCURSOR cur)
-{
-	if (!cur)
-		return true;
-	// Also asked from the mouse hook (Adjust Image).
-	static SRWLOCK lock = SRWLOCK_INIT;
-	AcquireSRWLockExclusive(&lock);
-	struct Release { ~Release() { ReleaseSRWLockExclusive(&lock); } } release;
-	static std::vector<std::pair<HCURSOR, bool>> known;
-	for (const auto& k : known)
-		if (k.first == cur)
-			return k.second;
-	bool canvas = false;
-	int hx = -1, hy = -1, cw = 0, ch = 0;
-	ICONINFO ii = {};
-	if (GetIconInfo(cur, &ii)) {
-		hx = static_cast<int>(ii.xHotspot);
-		hy = static_cast<int>(ii.yHotspot);
-		BITMAP bm = {};
-		if (ii.hbmMask && GetObject(ii.hbmMask, sizeof(bm), &bm)) {
-			cw = bm.bmWidth;
-			ch = ii.hbmColor ? bm.bmHeight : bm.bmHeight / 2;
-		}
-		// In the middle half both ways (10013, used over the palette, has
-		// its hotspot at 5 11 of 32 x 32).
-		canvas = cw > 0 && ch > 0 && hx >= cw / 4 && hx <= cw * 3 / 4 && hy >= ch / 4 && hy <= ch * 3 / 4;
-		if (ii.hbmMask)
-			DeleteObject(ii.hbmMask);
-		if (ii.hbmColor)
-			DeleteObject(ii.hbmColor);
-	}
-	known.push_back({cur, canvas});
-	if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-		fprintf(f, "%lu cursor %p: hotspot %d %d of %d x %d, %s\n", GetTickCount(), static_cast<void*>(cur), hx, hy, cw, ch,
-			canvas ? "ZBrush's canvas cursor" : "an interface cursor (palettes, menus)");
-		fclose(f);
-	}
-	return canvas;
-}
-static std::vector<RECT> gMenuBoxes;  // ZBrush's menus on the canvas (UpdateMenus)
-// An open flyout (ZPlugin and the other menus): ZBrush lightens a rectangle
-// behind it over its interface (56 to 65, 58 to 74: capture.png), seen round
-// the canvas: the strip left of it and the band above. That rectangle is the
-// flyout; ZBrush shows there, through the panel, until it goes. Opening one
-// redraws the whole canvas at once (nav_log, build 129: "redraw ... 362179
-// pixels"), so the menu's own pixels on the canvas cannot be told from it.
-static RECT gFlyout = {0, 0, 0, 0};
-// Where a flyout just closed: the canvas coming back there is no menu for a
-// second (build 132: closed from the menu bar, cursor on the interface, the
-// canvas reappearing under it became a menu, a hole in the panel).
-static RECT gFlyoutGone = {0, 0, 0, 0};
-static DWORD gFlyoutGoneAt = 0;
-
-static bool InFlyout(int x, int y)
-{
-	return gFlyout.right > gFlyout.left && x >= gFlyout.left && x < gFlyout.right && y >= gFlyout.top && y < gFlyout.bottom;
-}
-
-// While the cursor is over the panel (not over a ZBrush menu on it), the
-// panel steps aside: see-through, and ZBrush's view gizmo in front of it.
-// Cursor changes are logged (the canvas cursor is the one most seen over the
-// viewport outside the panel).
-static bool gPanelAside = false;
-
-static bool UpdatePanelAside(const OverlayState& st)
-{
-	const bool before = gPanelAside;
-	gPanelAside = false;
-	if (gMode != 1 || !st.visible)
-		return before != gPanelAside;
-	CURSORINFO ci = {sizeof(ci)};
-	if (!GetCursorInfo(&ci))
-		return before != gPanelAside;
-	const HCURSOR cur = (ci.flags & CURSOR_SHOWING) ? ci.hCursor : nullptr;
-	const int w = static_cast<int>(st.docW * st.pixelsPerDoc + 0.5), h = static_cast<int>(st.docH * st.pixelsPerDoc + 0.5);
-	int px, py, pw, ph;
-	PanelRect(w, h, px, py, pw, ph);
-	const int x = static_cast<int>(ci.ptScreenPos.x - st.screenX), y = static_cast<int>(ci.ptScreenPos.y - st.screenY);
-	int vx0, vy0, vx1, vy1;
-	ViewportRect(w, h, vx0, vy0, vx1, vy1);
-	const bool onCanvas = x >= vx0 && y >= vy0 && x < vx1 && y < vy1;
-	const bool inPanel = onCanvas && x >= px && x < px + pw && y >= py && y < py + ph;
-	const int menu = MenuAt(x, y);
-	const bool canvasCursor = CanvasCursor(cur);
-	// With an interface cursor over the panel, ZBrush has a menu there
-	// (build 128 went see-through with the cursor on the JRef palette).
-	const bool flyout = InFlyout(x, y);
-	const bool onPanel = inPanel && menu < 0 && canvasCursor && !flyout;
-	static std::vector<std::pair<HCURSOR, int>> seen;
-	static HCURSOR canvas = nullptr, logged = reinterpret_cast<HCURSOR>(-1);
-	if (onCanvas && !onPanel && ZBrushInFront()) {
-		bool found = false;
-		for (auto& c : seen)
-			if (c.first == cur) { ++c.second; found = true; }
-		if (!found)
-			seen.push_back({cur, 1});
-		int best = 0;
-		for (const auto& c : seen)
-			if (c.second > best) { best = c.second; canvas = c.first; }
-	}
-	// Over the panel, ZBrush shows (the view gizmo, menus): the panel is
-	// see-through until the cursor leaves it.
-	if (onPanel)
-		gPanelAside = true;
-	if (gPanelAside != before)
-		if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-			if (gPanelAside)
-				fprintf(f, "%lu panel see-through: cursor at %d %d on the panel (%d %d to %d %d), no menu there\n", GetTickCount(), x, y, px, py, px + pw, py + ph);
-			else if (inPanel && flyout)
-				fprintf(f, "%lu panel solid: cursor at %d %d in the open flyout [%ld %ld to %ld %ld]\n", GetTickCount(), x, y,
-					gFlyout.left, gFlyout.top, gFlyout.right, gFlyout.bottom);
-			else if (inPanel && menu >= 0)
-				fprintf(f, "%lu panel solid: cursor at %d %d on menu %d of %zu [%ld %ld to %ld %ld] over the panel\n", GetTickCount(), x, y, menu,
-					gMenuBoxes.size(), gMenuBoxes[menu].left, gMenuBoxes[menu].top, gMenuBoxes[menu].right, gMenuBoxes[menu].bottom);
-			else if (inPanel)
-				fprintf(f, "%lu panel solid: cursor at %d %d over the panel shows an interface cursor (%p): a ZBrush menu there\n", GetTickCount(), x, y,
-					static_cast<void*>(cur));
-			else
-				fprintf(f, "%lu panel solid: cursor at %d %d off the panel (%d %d to %d %d)\n", GetTickCount(), x, y, px, py, px + pw, py + ph);
-			fclose(f);
-		}
-	// Only that: guessing when a ZBrush menu was open (by the cursor's shape,
-	// build 115; by where the cursor left the canvas, builds 116 and 117) hid
-	// the panel when it should have shown.
-	if (cur != logged && onCanvas) {
-		logged = cur;
-		if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-			fprintf(f, "%lu cursor %p (arrow %p, canvas %p) at %d %d, on panel %d, panel aside %d\n", GetTickCount(),
-				static_cast<void*>(cur), static_cast<void*>(LoadCursor(nullptr, IDC_ARROW)), static_cast<void*>(canvas), x, y,
-				onPanel ? 1 : 0, gPanelAside ? 1 : 0);
-			fclose(f);
-		}
-	}
-	return before != gPanelAside;
-}
-
-// ZBrush's menus over the panel's part of the canvas. A flyout list has no
-// background over the canvas (its text is drawn straight onto the model;
-// capture.png of a ZPlugin menu: the checker's 81 and 105 unchanged between
-// the item names), only sub-palettes are filled, so no colour finds it (build
-// 119 looked for flat runs and found strips). Instead: the whole viewport
-// is kept, and what changes in it while the cursor is on ZBrush's interface
-// (a menu opening; then items lighting, a sub-palette unfolding) is the menu,
-// pixel by pixel, until it goes again or the canvas is clicked (which closes
-// menus and is how the model changes). The panel draws under those pixels, so
-// a menu's text shows over the reference. Build 120 kept only the panel's
-// part, and moving the panel (Panel Left, pressed in the open menu) took the
-// menu as the canvas. A model changed from the interface (a material) shows
-// over the panel the same way until that click.
-// A menu already open when the overlay starts (the one JRef was pressed in)
-// is in the first copy: those pixels are found from the calibration capture,
-// where they covered the pattern, and are still there after it ("baked").
-// The boxes round clusters of menu pixels are the menus: a click in one is
-// not a canvas click (build 121 took pressing Panel Left in the ZPlugin menu,
-// over the canvas, for one and kept the menu as canvas), and the cursor in
-// one is not on the panel (the panel stays solid behind it).
-// Build 124 froze the copy while a menu was open and called every change
-// since then the menu: ZBrush's brush circle following the cursor over the
-// panel, the model and gizmo redrawing. The box grew to wherever the cursor
-// had been (so the panel never went see-through there, and the gizmo could
-// not be reached), model showed through as menu, and past 40% the lot was
-// dropped, the real menu with it (nav_log: "too big for a menu, dropped"
-// again and again). Now each pixel is decided as it changes: menu if the
-// cursor is on ZBrush's interface or on a menu then, else the canvas (taken
-// into the copy at once); a menu pixel back to the copy's value is gone.
-static std::vector<uint32_t> gMenuBase;
-static std::vector<unsigned char> gMenuBaked;
-static int gMenuBakedCount = 0;
-// The start menu's own pixels as found (where, and their colour): fewer than
-// half still alike and it has closed. Build 135 compared them with the copy
-// of the canvas, which other steps overwrite; a menu closed while Overlay
-// settled stayed a hole in the panel.
-static std::vector<std::pair<size_t, uint32_t>> gMenuBakedPixels;
-static std::vector<unsigned char> gMenuMask;  // 1: a menu's pixel
-static std::vector<int> gMenuRowCount;
-static int gMenuMaskCount = 0;
-static bool gMenuOpen = false;  // menu pixels (or the start menu) showing
-static RECT gMenuBox = {0, 0, 0, 0};  // the start menu's box
-// After the first copy, ZBrush redraws the canvas for a while (the pattern
-// going, the model back), with the cursor on the interface (Overlay was just
-// pressed): all canvas until it has been still 20 frames (at most 8 s).
-// Build 127 took those redraws for a menu over the whole viewport, kept all
-// session: holes in the model, the gizmo never reachable.
-static bool gMenuSettling = false;
-static int gMenuQuiet = 0;
-static DWORD gMenuSettleAt = 0;
-static Rgb gCalScreen;           // the calibration capture (pattern showing)
-static Rgb gCalFrame;            // the pattern (frame0.png)
-static int gCalScreenX = 0, gCalScreenY = 0;  // its top left on screen
-static bool gCalPending = false;  // a new calibration not yet compared
-
-static inline bool MenuPixel(size_t i, const uint32_t*)
-{
-	if (gMenuBakedCount && gMenuBaked[i])
-		return true;
-	return gMenuMaskCount && gMenuMask[i];
-}
-
-// Which menu box the point is in (16 pixels round each), or -1.
-static int MenuAt(int x, int y)
-{
-	for (size_t k = 0; k < gMenuBoxes.size(); ++k) {
-		const RECT& r = gMenuBoxes[k];
-		if (x >= r.left - 16 && x < r.right + 16 && y >= r.top - 16 && y < r.bottom + 16)
-			return static_cast<int>(k);
-	}
-	return -1;
-}
-
-static bool OnMenu(int x, int y)
-{
-	return MenuAt(x, y) >= 0;
-}
-
-// How long UpdateMenus's parts took last frame, in ms (for the log): the
-// flyout and cursor checks, the changes against the copy, the boxes.
-static double gMenuMs[3] = {0};
-
-static bool MenuOverEmptyCanvas(const OverlayState& st, const unsigned char* key, int w, int h, int vx0, int vy0, int vx1, int vy1,
-	std::vector<unsigned char>& cand);
-
-static void UpdateMenus(const OverlayState& st, int w, int h)
-{
-	LARGE_INTEGER partStart, partFreq;
-	QueryPerformanceCounter(&partStart);
-	QueryPerformanceFrequency(&partFreq);
-	gMenuMs[0] = gMenuMs[1] = gMenuMs[2] = 0;
-	auto partAt = [&](int k) {
-		LARGE_INTEGER t;
-		QueryPerformanceCounter(&t);
-		gMenuMs[k] = 1000.0 * (t.QuadPart - partStart.QuadPart) / partFreq.QuadPart;
-		partStart = t;
-	};
-	if (!gCapture.bits)
-		return;
-	const uint32_t* cap = reinterpret_cast<const uint32_t*>(gCapture.bits);
-	const size_t all = static_cast<size_t>(w) * h;
-	auto log = [&](const char* what, int n) {
-		if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-			fprintf(f, "%lu menu %s (%d pixels; box %ld %ld to %ld %ld)\n", GetTickCount(), what, n, gMenuBox.left, gMenuBox.top, gMenuBox.right, gMenuBox.bottom);
-			fclose(f);
-		}
-	};
-	int vx0, vy0, vx1, vy1;
-	ViewportRect(w, h, vx0, vy0, vx1, vy1);
-	vx0 = std::max(0, vx0);
-	vy0 = std::max(0, vy0);
-	vx1 = std::min(w, vx1);
-	vy1 = std::min(h, vy1);
-	if (vx1 <= vx0 || vy1 <= vy0)
-		return;
-	// A pixel of the calibration capture showing the pattern (its own or a
-	// neighbouring pattern pixel, for the scaled edges).
-	const int sox = static_cast<int>(st.screenX) - gCalScreenX, soy = static_cast<int>(st.screenY) - gCalScreenY;
-	auto calAt = [&](int x, int y) -> const unsigned char* {
-		const int sx = x + sox, sy = y + soy;
-		if (sx < 0 || sy < 0 || sx >= gCalScreen.w || sy >= gCalScreen.h)
-			return nullptr;
-		return gCalScreen.at(sx, sy);
-	};
-	auto showsPattern = [&](const unsigned char* c, int x, int y) {
-		const int fx = static_cast<int>(static_cast<long long>(x) * gCalFrame.w / w), fy = static_cast<int>(static_cast<long long>(y) * gCalFrame.h / h);
-		for (int dy = -1; dy <= 1; ++dy)
-			for (int dx = -1; dx <= 1; ++dx) {
-				const int ax = fx + dx, ay = fy + dy;
-				if (ax < 0 || ay < 0 || ax >= gCalFrame.w || ay >= gCalFrame.h)
-					continue;
-				const unsigned char* p = gCalFrame.at(ax, ay);
-				if (abs(p[0] - c[0]) <= 8 && abs(p[1] - c[1]) <= 8 && abs(p[2] - c[2]) <= 8)
-					return true;
-			}
-		return false;
-	};
-	if (gMenuBase.size() != all || gCalPending) {
-		// The first copy, once the canvas is back (the pattern no longer
-		// shows in most of a sample).
-		if (gCalPending && gCalScreen.w && gCalFrame.w) {
-			int pattern = 0, samples = 0;
-			for (int y = vy0; y < vy1; y += 16)
-				for (int x = vx0; x < vx1; x += 16) {
-					const uint32_t v = cap[static_cast<size_t>(y) * w + x];
-					const unsigned char c[3] = {static_cast<unsigned char>(v), static_cast<unsigned char>(v >> 8), static_cast<unsigned char>(v >> 16)};
-					++samples;
-					pattern += showsPattern(c, x, y);
-				}
-			if (samples && pattern * 5 > samples)
-				return;
-		}
-		gMenuBase.assign(cap, cap + all);
-		gMenuBaked.assign(all, 0);
-		gMenuBakedCount = 0;
-		gMenuBakedPixels.clear();
-		gMenuMask.assign(all, 0);
-		gMenuRowCount.assign(h, 0);
-		gMenuMaskCount = 0;
-		gMenuBoxes.clear();
-		gMenuOpen = false;
-		gMenuBox = {0, 0, 0, 0};
-		gMenuSettling = true;
-		gMenuQuiet = 0;
-		gMenuSettleAt = GetTickCount();
-		if (gCalPending && gCalScreen.w && gCalFrame.w) {
-			// Baked: covering the pattern in the calibration capture, the same
-			// now, and so is a neighbour (a stray match is alone). Not the
-			// view gizmo's corner (it is drawn over the canvas too).
-			const int gizmoX = vx1 - static_cast<int>(std::min(vx1 - vx0, vy1 - vy0) * 0.3), gizmoY = vy0 + (vx1 - gizmoX);
-			std::vector<unsigned char> same(all, 0);
-			for (int y = vy0; y < vy1; ++y)
-				for (int x = vx0; x < vx1; ++x) {
-					if (x >= gizmoX && y < gizmoY)
-						continue;
-					const unsigned char* c = calAt(x, y);
-					if (!c || showsPattern(c, x, y))
-						continue;
-					const uint32_t v = cap[static_cast<size_t>(y) * w + x];
-					same[static_cast<size_t>(y) * w + x] = abs(static_cast<int>(v & 255) - c[0]) <= 2 && abs(static_cast<int>(v >> 8 & 255) - c[1]) <= 2 &&
-						abs(static_cast<int>(v >> 16 & 255) - c[2]) <= 2;
-				}
-			for (int y = vy0 + 1; y < vy1 - 1; ++y)
-				for (int x = vx0 + 1; x < vx1 - 1; ++x) {
-					const size_t i = static_cast<size_t>(y) * w + x;
-					if (same[i] && (same[i - 1] || same[i + 1] || same[i - w] || same[i + w]))
-						gMenuBaked[i] = 1;
-				}
-			// Only the menu: the largest cluster of 16-pixel blocks holding 8+
-			// such pixels (a menu's text is dense). Build 122 kept matches
-			// scattered over the whole viewport, its box was the viewport, and
-			// every canvas click then counted as one on the menu.
-			const int bw = (w + 15) / 16, bh = (h + 15) / 16;
-			std::vector<int> blocks(static_cast<size_t>(bw) * bh, 0);
-			for (int y = vy0; y < vy1; ++y)
-				for (int x = vx0; x < vx1; ++x)
-					blocks[static_cast<size_t>(y / 16) * bw + x / 16] += gMenuBaked[static_cast<size_t>(y) * w + x];
-			std::vector<int> label(blocks.size(), 0);
-			int best = 0, bestSize = 0, next = 0;
-			for (size_t s = 0; s < blocks.size(); ++s) {
-				if (blocks[s] < 8 || label[s])
-					continue;
-				++next;
-				int size = 0;
-				std::vector<size_t> stack = {s};
-				label[s] = next;
-				while (!stack.empty()) {
-					const size_t b = stack.back();
-					stack.pop_back();
-					++size;
-					const int bx = static_cast<int>(b % bw), by = static_cast<int>(b / bw);
-					for (int dy = -1; dy <= 1; ++dy)
-						for (int dx = -1; dx <= 1; ++dx) {
-							const int nx = bx + dx, ny = by + dy;
-							if (nx < 0 || ny < 0 || nx >= bw || ny >= bh)
-								continue;
-							const size_t nb = static_cast<size_t>(ny) * bw + nx;
-							if (!label[nb] && blocks[nb] >= 8) {
-								label[nb] = next;
-								stack.push_back(nb);
-							}
-						}
-				}
-				if (size > bestSize) {
-					bestSize = size;
-					best = next;
-				}
-			}
-			long bx0 = w, by0 = h, bx1 = -1, by1 = -1;
-			for (int y = vy0; y < vy1; ++y)
-				for (int x = vx0; x < vx1; ++x) {
-					const size_t i = static_cast<size_t>(y) * w + x;
-					if (!gMenuBaked[i])
-						continue;
-					if (!best || label[static_cast<size_t>(y / 16) * bw + x / 16] != best) {
-						gMenuBaked[i] = 0;
-						continue;
-					}
-					++gMenuBakedCount;
-					gMenuBakedPixels.push_back({i, cap[i] & 0xFFFFFFu});
-					bx0 = std::min<long>(bx0, x);
-					bx1 = std::max<long>(bx1, x + 1);
-					by0 = std::min<long>(by0, y);
-					by1 = y + 1;
-				}
-			if (gMenuBakedCount < 30 || static_cast<double>(bx1 - bx0) * (by1 - by0) > 0.4 * (vx1 - vx0) * (vy1 - vy0)) {
-				gMenuBaked.clear();
-				gMenuBakedCount = 0;
-				gMenuBakedPixels.clear();
-			} else {
-				gMenuBox = {bx0, by0, bx1, by1};
-				gMenuBoxes.assign(1, gMenuBox);
-				gMenuOpen = true;
-			}
-			log("already open at the start", gMenuBakedCount);
-		}
-		gCalPending = false;
-		return;
-	}
-	// A menu open when PureRef Mode comes on (pressed in the ZPlugin menu) is
-	// already in the copy: it never changes, so it never became a menu, and
-	// the panel drew over it (build 233: the start menu was not found at
-	// Overlay, 0 pixels). It is found from what the screen shows: not the
-	// background, yet no model in ZBrush's canvas depth, in blocks it fills
-	// (a menu's backdrop is solid; the model's antialiased outline is a thin
-	// ring). Taken as the start menu, it goes as that does.
-	{
-		static int seenMode = -1;
-		static bool want = false;
-		if (gMode == 1 && seenMode != 1)
-			want = true;
-		seenMode = gMode;
-		const unsigned char* key = gKeyShare.size() == all ? gKeyShare.data() : nullptr;
-		if (want && !gMenuSettling && gMode == 1) {
-			want = false;
-			int found = 0;
-			std::vector<unsigned char> cand;
-			if (!gMenuBakedCount && key && MenuOverEmptyCanvas(st, key, w, h, vx0, vy0, vx1, vy1, cand)) {
-				const int bs = 16, bw = (w + bs - 1) / bs, bh = (h + bs - 1) / bs;
-				std::vector<int> blocks(static_cast<size_t>(bw) * bh, 0);
-				for (int y = vy0; y < vy1; ++y)
-					for (int x = vx0; x < vx1; ++x)
-						blocks[static_cast<size_t>(y / bs) * bw + x / bs] += cand[static_cast<size_t>(y) * w + x];
-				// The largest connected area of blocks at least half filled.
-				std::vector<int> label(blocks.size(), 0);
-				int best = 0, bestSize = 0, next = 0;
-				for (size_t s = 0; s < blocks.size(); ++s) {
-					if (blocks[s] < bs * bs / 2 || label[s])
-						continue;
-					++next;
-					int size = 0;
-					std::vector<size_t> stack = {s};
-					label[s] = next;
-					while (!stack.empty()) {
-						const size_t b = stack.back();
-						stack.pop_back();
-						++size;
-						const int bx = static_cast<int>(b % bw), by = static_cast<int>(b / bw);
-						for (int dy = -1; dy <= 1; ++dy)
-							for (int dx = -1; dx <= 1; ++dx) {
-								const int nx = bx + dx, ny = by + dy;
-								if (nx < 0 || ny < 0 || nx >= bw || ny >= bh)
-									continue;
-								const size_t nb = static_cast<size_t>(ny) * bw + nx;
-								if (!label[nb] && blocks[nb] >= bs * bs / 2) {
-									label[nb] = next;
-									stack.push_back(nb);
-								}
-							}
-					}
-					if (size > bestSize) {
-						bestSize = size;
-						best = next;
-					}
-				}
-				// Its box, a block wider each way for the edges the blocks miss.
-				long bx0 = w, by0 = h, bx1 = -1, by1 = -1;
-				for (size_t s = 0; best && s < blocks.size(); ++s)
-					if (label[s] == best) {
-						const long bx = static_cast<long>(s % bw) * bs, by = static_cast<long>(s / bw) * bs;
-						bx0 = std::min(bx0, bx - bs);
-						by0 = std::min(by0, by - bs);
-						bx1 = std::max(bx1, bx + 2 * bs);
-						by1 = std::max(by1, by + 2 * bs);
-					}
-				bx0 = std::max<long>(bx0, vx0);
-				by0 = std::max<long>(by0, vy0);
-				bx1 = std::min<long>(bx1, vx1);
-				by1 = std::min<long>(by1, vy1);
-				if (best && bestSize >= 6 && static_cast<double>(bx1 - bx0) * (by1 - by0) <= 0.4 * (vx1 - vx0) * (vy1 - vy0)) {
-					gMenuBaked.assign(all, 0);
-					gMenuBakedPixels.clear();
-					for (long y = by0; y < by1; ++y)
-						for (long x = bx0; x < bx1; ++x) {
-							const size_t i = static_cast<size_t>(y) * w + x;
-							if (!cand[i])
-								continue;
-							gMenuBaked[i] = 1;
-							gMenuBakedPixels.push_back({i, cap[i] & 0xFFFFFFu});
-							++found;
-						}
-					gMenuBakedCount = found;
-					gMenuBox = {bx0, by0, bx1, by1};
-					gMenuBoxes.push_back(gMenuBox);
-					gMenuOpen = true;
-				}
-			}
-			log(cand.empty() ? "open when PureRef came on not looked for (no canvas depth)" : "open when PureRef came on", found);
-		}
-	}
-	CURSORINFO ci = {sizeof(ci)};
-	GetCursorInfo(&ci);
-	const int cx = static_cast<int>(ci.ptScreenPos.x - st.screenX), cy = static_cast<int>(ci.ptScreenPos.y - st.screenY);
-	bool onPanel = false;
-	if (gMode == 1) {
-		int px, py, pw, ph;
-		PanelRect(w, h, px, py, pw, ph);
-		onPanel = cx >= px && cx < px + pw && cy >= py && cy < py + ph;
-	}
-	const int menuAt = MenuAt(cx, cy);
-	const bool inView = cx >= vx0 && cy >= vy0 && cx < vx1 && cy < vy1;
-	const bool canvasCursor = CanvasCursor((ci.flags & CURSOR_SHOWING) ? ci.hCursor : nullptr);
-	// On ZBrush's interface: outside the viewport, or over it with an
-	// interface cursor (a palette or menu lying on the canvas).
-	const bool onInterface = !inView || !canvasCursor;
-	// A click with the canvas cursor anywhere on the viewport (over the panel
-	// too: it is the canvas there) closes ZBrush's menus. Build 131 left out
-	// the panel, and a closed ZPlugin menu stayed a hole in it.
-	const bool onCanvas = inView && canvasCursor;
-	const bool down = ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) | GetAsyncKeyState(VK_MBUTTON)) & 0x8000) != 0;
-	const char* where = !inView ? "on the interface" : !canvasCursor ? "on a ZBrush menu (interface cursor)" : menuAt >= 0 ? "in a menu box" :
-		onPanel ? "on the panel" : "on the canvas";
-	// A flyout closed this frame: the start menu (JRef's palette, in the
-	// ZPlugin flyout) went with it. Build 133 waited for half its pixels to
-	// change, but taking a too-big menu as canvas had copied them over, and
-	// its box stayed a hole in the panel until the panel moved.
-	bool flyoutClosed = false;
-	{
-		// The flyout's backdrop round the canvas: pixels of the interface
-		// lighter than the copy by 4 to 40, alike in all three channels.
-		// Opened (3000+ such pixels, with the cursor on the interface, at
-		// least 48 each way), it holds until under a quarter of the most seen
-		// are left; meanwhile the copy of the interface is kept as it was.
-		static std::vector<uint32_t> outBase;
-		static bool open = false;
-		static int peak = 0;
-		auto outside = [&](auto&& fn) {
-			for (int y = 0; y < h; ++y) {
-				const size_t i0 = static_cast<size_t>(y) * w;
-				if (y < vy0 || y >= vy1) {
-					fn(i0, 0, w, y);
-				} else {
-					fn(i0, 0, vx0, y);
-					fn(i0, vx1, w, y);
-				}
-			}
-		};
-		auto keep = [&]() {
-			outside([&](size_t i0, int a, int b, int) {
-				if (b > a)
-					memcpy(&outBase[i0 + a], cap + i0 + a, static_cast<size_t>(b - a) * 4);
-			});
-		};
-		if (outBase.size() != all) {
-			outBase.assign(cap, cap + all);
-		} else {
-			int light = 0, dark = 0;
-			// Lighter pixels per 8-pixel block, for the largest connected area.
-			const int bs = 8, bw = (w + bs - 1) / bs, bh = (h + bs - 1) / bs;
-			static std::vector<int> blocks;
-			blocks.assign(static_cast<size_t>(bw) * bh, 0);
-			outside([&](size_t i0, int a, int b, int y) {
-				// Most of the interface does not change: skipped whole.
-				if (b <= a || !memcmp(cap + i0 + a, &outBase[i0 + a], static_cast<size_t>(b - a) * 4))
-					return;
-				for (int x = a; x < b; ++x) {
-					const uint32_t c = cap[i0 + x], o = outBase[i0 + x];
-					const int d0 = static_cast<int>(c & 255) - static_cast<int>(o & 255);
-					const int d1 = static_cast<int>(c >> 8 & 255) - static_cast<int>(o >> 8 & 255);
-					const int d2 = static_cast<int>(c >> 16 & 255) - static_cast<int>(o >> 16 & 255);
-					const int lo = std::min(d0, std::min(d1, d2)), hi = std::max(d0, std::max(d1, d2));
-					if (lo >= 4 && hi <= 40 && hi - lo <= 6) {
-						++light;
-						++blocks[static_cast<size_t>(y / bs) * bw + x / bs];
-					} else if (hi <= -4 && lo >= -40 && hi - lo <= 6) {
-						++dark;
-					}
-				}
-			});
-			// The largest connected area of lighter blocks (touching blocks
-			// join): the backdrop. Build 132 boxed every lighter pixel: a
-			// button lighting far off stretched the ZPlugin flyout across the
-			// window, and toolbar buttons lit under the cursor made one.
-			long fx0 = w, fy0 = h, fx1 = -1, fy1 = -1;
-			int areaLight = 0;
-			if (light >= 3000) {
-				static std::vector<char> seen;
-				seen.assign(blocks.size(), 0);
-				std::vector<size_t> stack;
-				for (size_t s = 0; s < blocks.size(); ++s) {
-					if (!blocks[s] || seen[s])
-						continue;
-					seen[s] = 1;
-					stack.assign(1, s);
-					int count = 0, b0 = bw, b1 = -1, c0 = bh, c1 = -1;
-					while (!stack.empty()) {
-						const size_t b = stack.back();
-						stack.pop_back();
-						count += blocks[b];
-						const int bx = static_cast<int>(b % bw), by = static_cast<int>(b / bw);
-						b0 = std::min(b0, bx);
-						b1 = std::max(b1, bx);
-						c0 = std::min(c0, by);
-						c1 = std::max(c1, by);
-						for (int dy = -1; dy <= 1; ++dy)
-							for (int dx = -1; dx <= 1; ++dx) {
-								const int nx = bx + dx, ny = by + dy;
-								if (nx < 0 || ny < 0 || nx >= bw || ny >= bh)
-									continue;
-								const size_t nb = static_cast<size_t>(ny) * bw + nx;
-								if (blocks[nb] && !seen[nb]) {
-									seen[nb] = 1;
-									stack.push_back(nb);
-								}
-							}
-					}
-					if (count > areaLight) {
-						areaLight = count;
-						fx0 = std::min<long>(w, static_cast<long>(b0) * bs);
-						fx1 = std::min<long>(w, static_cast<long>(b1 + 1) * bs);
-						fy0 = std::min<long>(h, static_cast<long>(c0) * bs);
-						fy1 = std::min<long>(h, static_cast<long>(c1 + 1) * bs);
-					}
-				}
-			}
-			auto logFly = [&](const char* what) {
-				if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-					fprintf(f, "%lu flyout %s (%d lighter pixels round the canvas, most %d; box %ld %ld to %ld %ld; cursor %s at %d %d)\n", GetTickCount(), what,
-						light, peak, gFlyout.left, gFlyout.top, gFlyout.right, gFlyout.bottom, where, cx, cy);
-					fclose(f);
-				}
-			};
-			// Not while the canvas settles after Overlay (build 131 took the
-			// interface changing then for a flyout over the whole window: the
-			// panel see-through everywhere), nor one over half the window.
-			const bool sane = static_cast<double>(fx1 - fx0) * (fy1 - fy0) <= 0.5 * w * h;
-			if (!open) {
-				// 8000+ lighter pixels in one area, 150 wide and 40 high (a lit
-				// button is far smaller; the ZPlugin backdrop is 62000).
-				if (!gMenuSettling && onInterface && areaLight >= 8000 && fx1 - fx0 >= 150 && fy1 - fy0 >= 40 && sane) {
-					open = true;
-					peak = areaLight;
-				} else {
-					// One open since before Overlay (its backdrop already in the
-					// copy) closing: the interface round the canvas darkens.
-					if (dark >= 8000 && gMenuBakedCount) {
-						flyoutClosed = true;
-						logFly("open since the start closed (the interface darkened)");
-					}
-					keep();
-				}
-			} else {
-				peak = std::max(peak, areaLight);
-				if (areaLight * 4 < peak) {
-					// Its pixels on the canvas go with it: they never match the
-					// copy again exactly (the canvas redrew under the menu).
-					int cleared = 0;
-					const int y0 = std::max(vy0, static_cast<int>(gFlyout.top)), y1 = std::min(vy1, static_cast<int>(gFlyout.bottom));
-					const int x0 = std::max(vx0, static_cast<int>(gFlyout.left)), x1 = std::min(vx1, static_cast<int>(gFlyout.right));
-					for (int y = y0; y < y1 && x1 > x0; ++y) {
-						if (!gMenuRowCount[y])
-							continue;
-						const size_t i0 = static_cast<size_t>(y) * w;
-						for (int x = x0; x < x1; ++x)
-							if (gMenuMask[i0 + x]) {
-								gMenuMask[i0 + x] = 0;
-								--gMenuRowCount[y];
-								--gMenuMaskCount;
-								gMenuBase[i0 + x] = cap[i0 + x];
-								++cleared;
-							}
-					}
-					open = false;
-					flyoutClosed = true;
-					logFly("closed");
-					gFlyoutGone = gFlyout;
-					gFlyoutGoneAt = GetTickCount();
-					gFlyout = {0, 0, 0, 0};
-					if (cleared) {
-						gMenuOpen = gMenuMaskCount > 0 || gMenuBakedCount > 0;
-						gMenuBoxes.erase(std::remove_if(gMenuBoxes.begin(), gMenuBoxes.end(), [&](const RECT& r) {
-							return r.left >= x0 - 24 && r.right <= x1 + 24 && r.top >= y0 - 24 && r.bottom <= y1 + 24;
-						}), gMenuBoxes.end());
-						log("pixels of the closed flyout taken as canvas", cleared);
-					}
-					keep();
-				}
-			}
-			if (open) {
-				// Seen only in the band above the canvas (a menu over the
-				// middle of it): it reaches down the canvas, how far unknown,
-				// so to its bottom.
-				RECT r = {fx0, fy0, fx1, fy1};
-				if (fy1 <= vy0 + 2)
-					r.bottom = vy1;
-				const bool was = gFlyout.right > gFlyout.left;
-				const bool moved = abs(r.left - gFlyout.left) > 8 || abs(r.right - gFlyout.right) > 8 || abs(r.bottom - gFlyout.bottom) > 8;
-				gFlyout = r;
-				if (!was)
-					logFly("opened");
-				else if (moved)
-					logFly("changed");
-			}
-		}
-	}
-	auto sync = [&]() {
-		// The copy takes the capture wherever they differ.
-		for (int y = vy0; y < vy1; ++y) {
-			const size_t i0 = static_cast<size_t>(y) * w + vx0;
-			if (memcmp(cap + i0, &gMenuBase[i0], static_cast<size_t>(vx1 - vx0) * 4))
-				memcpy(&gMenuBase[i0], cap + i0, static_cast<size_t>(vx1 - vx0) * 4);
-		}
-	};
-	auto clearMask = [&]() {
-		if (gMenuMaskCount)
-			for (int y = vy0; y < vy1; ++y)
-				if (gMenuRowCount[y]) {
-					memset(&gMenuMask[static_cast<size_t>(y) * w], 0, w);
-					gMenuRowCount[y] = 0;
-				}
-		gMenuMaskCount = 0;
-	};
-	bool unbaked = false;  // the boxes are worked out again
-	auto unbake = [&](const char* why, int gone) {
-		if (!gMenuBakedCount)
-			return;
-		unbaked = true;
-		// What showed there now is the canvas.
-		for (int y = vy0; y < vy1; ++y)
-			for (int x = vx0; x < vx1; ++x) {
-				const size_t i = static_cast<size_t>(y) * w + x;
-				if (gMenuBaked[i])
-					gMenuBase[i] = cap[i];
-			}
-		gMenuBaked.clear();
-		gMenuBakedCount = 0;
-		gMenuBakedPixels.clear();
-		gMenuBox = {0, 0, 0, 0};
-		log(why, gone);
-	};
-	static size_t boxesLogged = 0;
-	// ZBrush shows its canvas cursor inside a menu box: there is no menu
-	// there (over its menus it shows an interface cursor), and the box goes
-	// (its pixels taken as canvas, the start menu with it if it is that one).
-	// Not in an open flyout, where ZBrush shows the canvas cursor over the
-	// list's empty part. Build 136 kept a start menu whose pixels never
-	// changed (2859 of 2877 still as found long after): something on the
-	// canvas, alike in the calibration capture, not JRef's palette.
-	if (inView && canvasCursor && !InFlyout(cx, cy))
-		for (size_t k = 0; k < gMenuBoxes.size(); ++k) {
-			const RECT r = gMenuBoxes[k];
-			if (cx < r.left || cx >= r.right || cy < r.top || cy >= r.bottom)
-				continue;
-			int cleared = 0;
-			for (int y = std::max(vy0, static_cast<int>(r.top)); y < std::min(vy1, static_cast<int>(r.bottom)); ++y) {
-				if (!gMenuRowCount[y])
-					continue;
-				const size_t i0 = static_cast<size_t>(y) * w;
-				for (int x = std::max(vx0, static_cast<int>(r.left)); x < std::min(vx1, static_cast<int>(r.right)); ++x)
-					if (gMenuMask[i0 + x]) {
-						gMenuMask[i0 + x] = 0;
-						--gMenuRowCount[y];
-						--gMenuMaskCount;
-						gMenuBase[i0 + x] = cap[i0 + x];
-						++cleared;
-					}
-			}
-			if (gMenuBakedCount && gMenuBox.left < r.right && gMenuBox.right > r.left && gMenuBox.top < r.bottom && gMenuBox.bottom > r.top)
-				unbake("start menu dropped: ZBrush shows its canvas cursor there", 0);
-			gMenuBoxes.erase(gMenuBoxes.begin() + k);
-			boxesLogged = gMenuBoxes.size();
-			gMenuOpen = gMenuMaskCount > 0 || gMenuBakedCount > 0;
-			if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-				fprintf(f, "%lu menu box [%ld %ld to %ld %ld] dropped: ZBrush shows its canvas cursor in it at %d %d (%d pixels taken as canvas)\n",
-					GetTickCount(), r.left, r.top, r.right, r.bottom, cx, cy, cleared);
-				fclose(f);
-			}
-			break;
-		}
-	if (onCanvas && down) {
-		if (gMenuMaskCount || gMenuBakedCount)
-			log("closed (canvas clicked)", gMenuMaskCount);
-		unbake("start menu gone (canvas clicked)", 0);
-		clearMask();
-		sync();
-		gMenuBoxes.clear();
-		boxesLogged = 0;
-		gMenuOpen = false;
-		return;
-	}
-	// Menu pixels grow only while the cursor is on ZBrush's interface
-	// (outside the viewport, or showing an interface cursor over it: a menu
-	// opening, a tooltip, items lighting, a sub-palette unfolding). Not:
-	// - a pixel taken as canvas in the last 45 frames changing back (build 125
-	//   left rings: the brush circle went into the copy while the cursor was
-	//   on the panel, and its going, with the cursor then on the interface,
-	//   became a menu that never matched the copy again);
-	// - a change of 12 levels or less on the model (ZBrush redrawing it after
-	//   a button press; on the background it counts: build 127 lost a
-	//   tooltip's dark body that way, only its outline showed);
-	// - anything while the canvas settles after the first copy;
-	// - the view gizmo's corner (build 125 put the head in front of the
-	//   panel after PureRef was pressed).
-	// More than half the viewport added in one frame is a redraw: those are
-	// taken as canvas, the menus found before are kept (build 125 threw them
-	// all away past a quarter, and the panel covered the submenu).
-	static std::vector<uint16_t> absorbedAt;
-	static uint16_t frame = 0;
-	++frame;
-	if (absorbedAt.size() != all)
-		absorbedAt.assign(all, static_cast<uint16_t>(frame - 1000));
-	// Build 128 also grew menus with the canvas cursor inside a menu box,
-	// and ZBrush draws its brush circle over a list's empty part: rings.
-	// Only ZBrush's interface cursor grows them now. Not during a drag that
-	// started on the canvas, nor for 300 ms after it (ZBrush's last redraws
-	// of it): ZBrush holds the mouse while it pans, turns or sculpts, so no
-	// menu can open, though the cursor goes onto the interface or off the
-	// window. Builds 125-185 took the model moving under it then for menus,
-	// blocks over the panel until the cursor passed over them.
-	const bool dragging = gGesture.active || GetTickCount() - gDragEndAt < 300;
-	const bool rootGrow = onInterface && !dragging;
-	const int gizmoX = vx1 - static_cast<int>(std::min(vx1 - vx0, vy1 - vy0) * 0.3);
-	const int gizmoY = std::max(gGizmoBottom, vy0 + (vx1 - gizmoX));
-	int added = 0, gone = 0, absorbed = 0, bakedGone = 0, recent = 0, faint = 0;
-	const unsigned char* keyShare = gKeyShare.size() == all ? gKeyShare.data() : nullptr;
-	// A flyout closed in the last second: the canvas coming back where it was.
-	const bool goneRecent = gFlyoutGone.right > gFlyoutGone.left && GetTickCount() - gFlyoutGoneAt < 1000;
-	// Where ZBrush's canvas cursor was last, and when: for half a second after
-	// it leaves, changes within 200 pixels are its brush circle going (build
-	// 134: leaving the panel over its top edge left a gap there, a menu box
-	// round what was left of the circle, until the cursor came back).
-	static int lastCanvasX = 0, lastCanvasY = 0;
-	static DWORD lastCanvasAt = 0;
-	if (inView && canvasCursor) {
-		lastCanvasX = cx;
-		lastCanvasY = cy;
-		lastCanvasAt = GetTickCount();
-	}
-	const bool justLeft = !(inView && canvasCursor) && GetTickCount() - lastCanvasAt < 500;
-	partAt(0);
-	// Rows are independent, so they are done in bands on every core, each with
-	// its own counts (the whole canvas changes when ZBrush redraws, and on one
-	// core that took 5 to 11 ms a frame: nav_log, build 145).
-	std::atomic<int> sumAdded(0), sumGone(0), sumAbsorbed(0), sumBakedGone(0), sumRecent(0), sumFaint(0), sumMask(0);
-	// Nothing can become a menu this frame (the cursor on the canvas, or the
-	// canvas settling): a row without menu pixels takes every change as
-	// canvas in one tight pass and a row copy, the usual case while turning
-	// or zooming the model.
-	const bool mayAny = !gMenuSettling && rootGrow;
-	ParallelRows(vy0, vy1, [&](int ya, int yb) {
-	int bAdded = 0, bGone = 0, bAbsorbed = 0, bBakedGone = 0, bRecent = 0, bFaint = 0, bMask = 0;
-	for (int y = ya; y < yb; ++y) {
-		const size_t i0 = static_cast<size_t>(y) * w;
-		if (!memcmp(cap + i0 + vx0, &gMenuBase[i0 + vx0], static_cast<size_t>(vx1 - vx0) * 4)) {
-			if (gMenuRowCount[y]) {
-				bGone += gMenuRowCount[y];
-				bMask -= gMenuRowCount[y];
-				gMenuRowCount[y] = 0;
-				memset(&gMenuMask[i0], 0, w);
-			}
-			continue;
-		}
-		if (!mayAny && !gMenuRowCount[y] && !gMenuBakedCount) {
-			const uint32_t* c = cap + i0;
-			const uint32_t* b = &gMenuBase[i0];
-			uint16_t* at = &absorbedAt[i0];
-			int n = 0;
-			for (int x = vx0; x < vx1; ++x)
-				if ((c[x] ^ b[x]) & 0xFFFFFFu) {
-					at[x] = frame;
-					++n;
-				}
-			memcpy(&gMenuBase[i0 + vx0], c + vx0, static_cast<size_t>(vx1 - vx0) * 4);
-			bAbsorbed += n;
-			continue;
-		}
-		for (int x = vx0; x < vx1; ++x) {
-			const size_t i = i0 + x;
-			const uint32_t c = cap[i], b = gMenuBase[i];
-			const bool diff = ((c ^ b) & 0xFFFFFFu) != 0;
-			if (gMenuBakedCount && gMenuBaked[i]) {
-				bBakedGone += diff;
-				continue;
-			}
-			if (diff) {
-				if (gMenuMask[i])
-					continue;
-				const bool may = !gMenuSettling && rootGrow &&
-					!(goneRecent && x >= gFlyoutGone.left && x < gFlyoutGone.right && y >= gFlyoutGone.top && y < gFlyoutGone.bottom) &&
-					!(justLeft && abs(x - lastCanvasX) < 200 && abs(y - lastCanvasY) < 200);
-				const bool onModel = keyShare && keyShare[i] < 128;
-				const bool big = !onModel || abs(static_cast<int>(c & 255) - static_cast<int>(b & 255)) > 12 ||
-					abs(static_cast<int>(c >> 8 & 255) - static_cast<int>(b >> 8 & 255)) > 12 ||
-					abs(static_cast<int>(c >> 16 & 255) - static_cast<int>(b >> 16 & 255)) > 12;
-				const bool wasCanvas = static_cast<uint16_t>(frame - absorbedAt[i]) < 45;
-				if (may && big && !wasCanvas && !(x >= gizmoX && y < gizmoY)) {
-					gMenuMask[i] = 3;  // added this frame
-					++gMenuRowCount[y];
-					++bMask;
-					++bAdded;
-				} else {
-					gMenuBase[i] = c;
-					absorbedAt[i] = frame;
-					++bAbsorbed;
-					bRecent += may && wasCanvas;
-					bFaint += may && !big;
-				}
-			} else if (gMenuMask[i]) {
-				gMenuMask[i] = 0;
-				--gMenuRowCount[y];
-				--bMask;
-				++bGone;
-			}
-		}
-	}
-	sumAdded += bAdded;
-	sumGone += bGone;
-	sumAbsorbed += bAbsorbed;
-	sumBakedGone += bBakedGone;
-	sumRecent += bRecent;
-	sumFaint += bFaint;
-	sumMask += bMask;
-	});
-	added += sumAdded;
-	gone += sumGone;
-	absorbed += sumAbsorbed;
-	bakedGone += sumBakedGone;
-	recent += sumRecent;
-	faint += sumFaint;
-	gMenuMaskCount += sumMask;
-	partAt(1);
-	// This frame's additions: kept, or a redraw taken as canvas.
-	// Half the viewport: a flyout's see-through backdrop over the canvas is
-	// a quarter or so (build 129 called the ZPlugin menu, 253277 pixels, a
-	// redraw at a tenth and covered it).
-	const bool redraw = added * 2.0 > static_cast<double>(vx1 - vx0) * (vy1 - vy0);
-	if (added)
-		for (int y = vy0; y < vy1; ++y) {
-			if (!gMenuRowCount[y])
-				continue;
-			const size_t i0 = static_cast<size_t>(y) * w;
-			for (int x = vx0; x < vx1; ++x)
-				if (gMenuMask[i0 + x] == 3) {
-					if (redraw) {
-						gMenuMask[i0 + x] = 0;
-						--gMenuRowCount[y];
-						--gMenuMaskCount;
-						gMenuBase[i0 + x] = cap[i0 + x];
-						absorbedAt[i0 + x] = frame;
-					} else {
-						gMenuMask[i0 + x] = 1;
-					}
-				}
-		}
-	if (redraw) {
-		log("redraw (half the viewport changed at once) taken as canvas", added);
-		added = 0;
-	}
-	if (gMenuSettling) {
-		gMenuQuiet = absorbed < 100 ? gMenuQuiet + 1 : 0;
-		// At most 8 s (build 136 stopped at 3 with ZBrush still redrawing, and
-		// took some of it for menus).
-		if (gMenuQuiet >= 20 || GetTickCount() - gMenuSettleAt > 8000) {
-			gMenuSettling = false;
-			if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-				fprintf(f, "%lu menus: canvas settled after %lu ms (%s)\n", GetTickCount(), GetTickCount() - gMenuSettleAt,
-					gMenuQuiet >= 20 ? "still for 20 frames" : "8 s passed");
-				fclose(f);
-			}
-		}
-	}
-	// The start menu closed: most of its pixels changed.
-	if (gMenuBakedCount && bakedGone * 2 > gMenuBakedCount)
-		unbake("start menu closed", bakedGone);
-	else if (gMenuBakedCount && flyoutClosed)
-		unbake("start menu closed with its flyout", bakedGone);
-	static int bakedAlike = 0;
-	if (gMenuBakedCount) {
-		int& alike = bakedAlike;
-		alike = 0;
-		for (const auto& p : gMenuBakedPixels)
-			alike += (cap[p.first] & 0xFFFFFFu) == p.second;
-		if (alike * 2 < static_cast<int>(gMenuBakedPixels.size()))
-			unbake("start menu gone (under half its pixels as found)", static_cast<int>(gMenuBakedPixels.size()) - alike);
-	}
-	// The start menu is the one Overlay was pressed in, and ZBrush closes it
-	// when the cursor leaves: the cursor 48+ pixels outside its box means it
-	// is gone. Build 137 kept one made of the model (alike in the calibration
-	// capture, never changing) while the cursor sat below the viewport, a
-	// hole in the panel until the cursor came back to it.
-	if (gMenuBakedCount && (cx < gMenuBox.left - 48 || cx >= gMenuBox.right + 48 || cy < gMenuBox.top - 48 || cy >= gMenuBox.bottom + 48))
-		unbake("start menu gone (the cursor left it)", 0);
-	// A quarter of the viewport is not a menu but the model changing from
-	// the interface (a material): it is the canvas.
-	if (gMenuMaskCount * 4.0 > static_cast<double>(vx1 - vx0) * (vy1 - vy0)) {
-		log("too many pixels for a menu: taken as the canvas", gMenuMaskCount);
-		clearMask();
-		sync();
-	}
-	gMenuOpen = gMenuMaskCount > 0 || gMenuBakedCount > 0;
-	{
-		// Now and then: what was taken as canvas, and why.
-		static DWORD at = 0;
-		static int sumAbsorbed = 0, sumRecent = 0, sumFaint = 0;
-		sumAbsorbed += absorbed;
-		sumRecent += recent;
-		sumFaint += faint;
-		if (GetTickCount() - at >= 2000 && (sumAbsorbed || gMenuOpen)) {
-			at = GetTickCount();
-			if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-				fprintf(f, "%lu menus: %zu showing, %d menu pixels, start menu %d (%d still as found); last 2 s %d taken as canvas (%d changing back from canvas, %d faint), cursor %s\n",
-					at, gMenuBoxes.size(), gMenuMaskCount, gMenuBakedCount, gMenuBakedCount ? bakedAlike : 0, sumAbsorbed, sumRecent, sumFaint, where);
-				fclose(f);
-			}
-			sumAbsorbed = sumRecent = sumFaint = 0;
-		}
-	}
-	if (!added && !gone && !unbaked)
-		return;
-	// The boxes: clusters of 24-pixel blocks holding menu pixels (touching
-	// blocks join, so a list's items make one box with its empty right part),
-	// those with 30+ pixels and something that appeared from the interface
-	// (or the start menu). The rest (grown on a menu that has gone) are
-	// taken as canvas.
-	const int bs = 24, bw = (w + bs - 1) / bs, bh = (h + bs - 1) / bs;
-	std::vector<int> blocks(static_cast<size_t>(bw) * bh, 0), rootBlocks(blocks.size(), 0);
-	if (gMenuMaskCount || gMenuBakedCount)
-		for (int y = vy0; y < vy1; ++y) {
-			if (!gMenuRowCount[y] && !gMenuBakedCount)
-				continue;
-			const size_t i0 = static_cast<size_t>(y) * w;
-			for (int x = vx0; x < vx1; ++x) {
-				const bool baked = gMenuBakedCount && gMenuBaked[i0 + x];
-				if (gMenuMask[i0 + x] || baked) {
-					const size_t s = static_cast<size_t>(y / bs) * bw + x / bs;
-					++blocks[s];
-					rootBlocks[s] += baked || gMenuMask[i0 + x] == 1;
-				}
-			}
-		}
-	std::vector<int> label(blocks.size(), 0);
-	std::vector<RECT> boxes;
-	std::vector<int> counts;
-	std::vector<char> keep(1, 0);  // per label
-	for (size_t s = 0; s < blocks.size(); ++s) {
-		if (!blocks[s] || label[s])
-			continue;
-		const int id = static_cast<int>(keep.size());
-		label[s] = id;
-		std::vector<size_t> stack = {s};
-		int count = 0, roots = 0, b0 = bw, b1 = -1, c0 = bh, c1 = -1;
-		while (!stack.empty()) {
-			const size_t b = stack.back();
-			stack.pop_back();
-			count += blocks[b];
-			roots += rootBlocks[b];
-			const int bx = static_cast<int>(b % bw), by = static_cast<int>(b / bw);
-			b0 = std::min(b0, bx);
-			b1 = std::max(b1, bx);
-			c0 = std::min(c0, by);
-			c1 = std::max(c1, by);
-			for (int dy = -1; dy <= 1; ++dy)
-				for (int dx = -1; dx <= 1; ++dx) {
-					const int nx = bx + dx, ny = by + dy;
-					if (nx < 0 || ny < 0 || nx >= bw || ny >= bh)
-						continue;
-					const size_t nb = static_cast<size_t>(ny) * bw + nx;
-					if (blocks[nb] && !label[nb]) {
-						label[nb] = id;
-						stack.push_back(nb);
-					}
-				}
-		}
-		// Pixels over a quarter of the viewport are no menu (the canvas
-		// redrawing). By its pixels, not its box: ZPlugin's palette popped up
-		// over the canvas is a column the canvas's height whose box (joined to
-		// what changed beside it) passed 40% of the viewport, and the panel was
-		// drawn over it (build 192: 194351 and 206230 pixels, an eighth).
-		const RECT box = {std::max(vx0, b0 * bs), std::max(vy0, c0 * bs), std::min(vx1, (b1 + 1) * bs), std::min(vy1, (c1 + 1) * bs)};
-		const bool huge = count > 0.25 * (vx1 - vx0) * (vy1 - vy0);
-		if (huge)
-			log("box over a quarter of the viewport taken as canvas", count);
-		keep.push_back(roots > 0 && !huge);
-		if (count >= 30 && roots > 0 && !huge) {
-			boxes.push_back(box);
-			counts.push_back(count);
-		}
-	}
-	int dropped = 0;
-	for (int y = vy0; y < vy1; ++y) {
-		if (!gMenuRowCount[y])
-			continue;
-		const size_t i0 = static_cast<size_t>(y) * w;
-		for (int x = vx0; x < vx1; ++x)
-			if (gMenuMask[i0 + x] && !keep[label[static_cast<size_t>(y / bs) * bw + x / bs]]) {
-				gMenuMask[i0 + x] = 0;
-				--gMenuRowCount[y];
-				--gMenuMaskCount;
-				gMenuBase[i0 + x] = cap[i0 + x];
-				absorbedAt[i0 + x] = frame;
-				++dropped;
-			}
-	}
-	if (dropped)
-		log("pixels left from a closed menu taken as canvas", dropped);
-	gMenuOpen = gMenuMaskCount > 0 || gMenuBakedCount > 0;
-	gMenuBoxes = boxes;
-	partAt(2);
-	// Logged when the boxes change in number: each box, its pixels, and what
-	// this frame did (with the cursor where).
-	if (boxes.size() != boxesLogged) {
-		boxesLogged = boxes.size();
-		if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-			fprintf(f, "%lu menus now %zu (menu pixels %d, start menu %d; this frame %d added, %d gone, %d taken as canvas; cursor %s at %d %d):",
-				GetTickCount(), boxes.size(), gMenuMaskCount, gMenuBakedCount, added, gone, absorbed, where, cx, cy);
-			for (size_t k = 0; k < boxes.size(); ++k)
-				fprintf(f, " [%ld %ld to %ld %ld, %d]", boxes[k].left, boxes[k].top, boxes[k].right, boxes[k].bottom, counts[k]);
-			fprintf(f, "\n");
-			fclose(f);
-		}
-	}
-}
-
-static inline bool SameColour(uint32_t a, uint32_t b, int tol = 3)
-{
-	return abs(static_cast<int>(a & 255) - static_cast<int>(b & 255)) <= tol &&
-		abs(static_cast<int>(a >> 8 & 255) - static_cast<int>(b >> 8 & 255)) <= tol &&
-		abs(static_cast<int>(a >> 16 & 255) - static_cast<int>(b >> 16 & 255)) <= tol;
-}
-
-// Learns gRowBg from gCapture, twice a second, going down the viewport from
-// the colour seen most over it (see below). A shaded model never fills a row
-// with one colour, so it cannot become the background, and the background is
-// right however ZBrush tints or graduates it, without ever capturing the
-// canvas empty.
-static void LearnRowBackground()
-{
-	const int w = gCapture.w, h = gCapture.h;
-	const DWORD now = GetTickCount();
-	if (gRowBg.size() == static_cast<size_t>(h) && now - gRowBgAt < 500)
-		return;
-	gRowBgAt = now;
-	gRowBg.assign(h, 0);
-	int vx0, vy0, vx1, vy1;
-	ViewportRect(w, h, vx0, vy0, vx1, vy1);
-	if (vx1 - vx0 < 8 || vy1 - vy0 < 8)
-		return;
-	const uint32_t* c = reinterpret_cast<const uint32_t*>(gCapture.bits);
-	// Counts colours, the first 128 different ones seen (the background is
-	// among the first in any row: it borders the viewport).
-	std::vector<std::pair<uint32_t, int>> counts;
-	size_t last = 0;  // the entry counted last: runs of one colour are quick
-	auto count = [&](uint32_t p) {
-		if (last < counts.size() && counts[last].first == p) {
-			++counts[last].second;
-			return;
-		}
-		for (size_t i = 0; i < counts.size(); ++i)
-			if (counts[i].first == p) {
-				++counts[i].second;
-				last = i;
-				return;
-			}
-		if (counts.size() < 128) {
-			last = counts.size();
-			counts.push_back({p, 1});
-		}
-	};
-	auto most = [&](uint32_t& col) {
-		int best = 0;
-		for (const auto& e : counts)
-			if (e.second > best) { best = e.second; col = e.first; }
-		return best;
-	};
-	// The start: the colour seen most over the whole viewport (every 16th
-	// pixel each way). ([IGet, Document:Back] does not give the colour: starting from
-	// it, the rows crept through the model's greys and the top of the
-	// viewport, depending on what the cursor and menus put there, kept no
-	// background.)
-	uint32_t ref = 0xFF303030u;
-	for (int y = vy0; y < vy1; y += 16)
-		for (int x = vx0; x < vx1; x += 16)
-			count(c[static_cast<size_t>(y) * w + x] | 0xFF000000u);
-	most(ref);
-	// Every 4th pixel of a row is counted, so 4% of the row is a quarter as
-	// many.
-	const int need = std::max(2, (vx1 - vx0) / 100);
-	// Counts by offset from the row above's colour, -12 to 12 per channel, so
-	// a pixel costs one increment (searching a list of the model's shades
-	// near the background took 9 ms, a dropped frame twice a second).
-	static std::vector<int> hist(25 * 25 * 25, 0);
-	static std::vector<int> touched;
-	for (int y = vy0; y < vy1; ++y) {
-		const uint32_t* row = c + static_cast<size_t>(y) * w;
-		// The colour seen most within 12 of the row above's, if at least 4%
-		// of the row has it; else the row above's carries on. (Not simply a
-		// colour filling the row: ZBrush's frame line and tooltips do.)
-		const int r0 = ref & 255, g0 = ref >> 8 & 255, b0 = ref >> 16 & 255;
-		touched.clear();
-		for (int x = vx0; x < vx1; x += 4) {
-			const uint32_t p = row[x];
-			const int dr = static_cast<int>(p & 255) - r0 + 12;
-			const int dg = static_cast<int>(p >> 8 & 255) - g0 + 12;
-			const int db = static_cast<int>(p >> 16 & 255) - b0 + 12;
-			if (static_cast<unsigned>(dr) > 24 || static_cast<unsigned>(dg) > 24 || static_cast<unsigned>(db) > 24)
-				continue;
-			const int i = (db * 25 + dg) * 25 + dr;
-			if (hist[i]++ == 0)
-				touched.push_back(i);
-		}
-		int best = 0, bi = 0;
-		for (int i : touched) {
-			if (hist[i] > best) { best = hist[i]; bi = i; }
-			hist[i] = 0;
-		}
-		if (best >= need)
-			ref = 0xFF000000u | static_cast<uint32_t>(r0 + bi % 25 - 12) |
-				static_cast<uint32_t>(g0 + bi / 25 % 25 - 12) << 8 |
-				static_cast<uint32_t>(b0 + bi / 625 - 12) << 16;
-		gRowBg[y] = ref;
-	}
-}
-
-// Builds the opaque output from gCapture: the background is replaced by the
-// reference (gRefLayer, where it has one).
-// How long each stage of the last Composite took, in ms (for the log).
-static double gStageMs[8] = {0};
 
 // Runs fn(y0, y1) over rows y0 to y1 in bands, one per core (up to 8), and
 // waits: the overlay's per-pixel work, so a frame takes a fraction of the
@@ -3721,1836 +1313,15 @@ static void ParallelRows(int y0, int y1, const Fn& fn)
 	concurrency::parallel_for(0, bands, [&](int b) { fn(y0 + (y1 - y0) * b / bands, y0 + (y1 - y0) * (b + 1) / bands); });
 }
 
-// A row's run of background-coloured pixels, x0 to x1 (past the end), and
-// its region (union-find: parent; area and edge gathered in the root).
-struct BgRun {
-	int y, x0, x1, parent;
-	size_t area;
-	bool edge, keep;
-};
-
-// The GPU composites (defined with it): the CPU only finds the background
-// and the menus, and GpuCompose draws the frame from them.
-static bool GpuComposes();
-static void GpuCompose(const OverlayState& st, const std::vector<DrawOp>& on);
-
-static void Composite(HWND wnd, const OverlayState& st)
-{
-	const bool gpu = GpuComposes();
-	LARGE_INTEGER compStart;  // for the log: how long a frame takes
-	QueryPerformanceCounter(&compStart);
-	LARGE_INTEGER stageAt = compStart, qpf;
-	QueryPerformanceFrequency(&qpf);
-	auto stage = [&](int k) {
-		LARGE_INTEGER t;
-		QueryPerformanceCounter(&t);
-		gStageMs[k] = 1000.0 * (t.QuadPart - stageAt.QuadPart) / qpf.QuadPart;
-		stageAt = t;
-	};
-	const int w = gOutput.w, h = gOutput.h;
-	const size_t n = static_cast<size_t>(w) * h;
-	gKeyShare.resize(n);
-	gKeyW = w;
-	gKeyH = h;
-	const unsigned char* cap = gCapture.bits;
-	const unsigned char* ref = gRefLayer.bits;
-	unsigned char* out = gOutput.bits;
-	size_t magenta = 0, model = 0;
-	static std::vector<int> rowMagenta, colMagenta;
-	rowMagenta.assign(h, 0);
-	colMagenta.assign(w, 0);
-	// Background: pixels of their row's background colour (within 1 per
-	// channel) inside the viewport, with their four neighbours too, that
-	// belong to a region of such pixels reaching the viewport's edge or
-	// covering 1% of it. The model's shading can have the background's grey
-	// (its darker parts often do); such patches are enclosed by the model's
-	// other shades and stay model, where before the reference showed through
-	// them as gaps.
-	LearnRowBackground();
-	stage(0);
-	static std::vector<unsigned char> same, bg;
-	static std::vector<BgRun> runs;
-	// Not cleared: only the viewport is read, and every byte of it is
-	// written first.
-	same.resize(n);
-	bg.resize(n);
-	{
-		int vx0, vy0, vx1, vy1;
-		ViewportRect(w, h, vx0, vy0, vx1, vy1);
-		const uint32_t* c = reinterpret_cast<const uint32_t*>(gCapture.bits);
-		ParallelRows(vy0, vy1, [&](int ya, int yb) {
-		for (int y = ya; y < yb; ++y) {
-			const uint32_t b = gRowBg.size() == static_cast<size_t>(h) ? gRowBg[y] : 0;
-			const uint32_t* row = c + static_cast<size_t>(y) * w;
-			unsigned char* s = &same[static_cast<size_t>(y) * w];
-			if (!b) {
-				memset(s + vx0, 0, vx1 - vx0);
-				continue;
-			}
-			// Within 1: ZBrush draws its background exactly, and its menu
-			// panels are only 3 off it (51 on a 48 background). Four pixels
-			// at a time: per byte |p - b| <= 1, for blue, green and red.
-			const __m128i bv = _mm_set1_epi32(static_cast<int>(b)), one = _mm_set1_epi8(1), zero = _mm_setzero_si128();
-			int x = vx0;
-			for (; x + 4 <= vx1; x += 4) {
-				const __m128i p = _mm_loadu_si128(reinterpret_cast<const __m128i*>(row + x));
-				const __m128i d = _mm_or_si128(_mm_subs_epu8(p, bv), _mm_subs_epu8(bv, p));
-				const int m = _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_subs_epu8(d, one), zero));
-				s[x] = (m & 0x7) == 0x7;
-				s[x + 1] = (m & 0x70) == 0x70;
-				s[x + 2] = (m & 0x700) == 0x700;
-				s[x + 3] = (m & 0x7000) == 0x7000;
-			}
-			for (; x < vx1; ++x)
-				s[x] = SameColour(row[x], b, 1);
-		}
-		});
-		// With all four neighbours (those outside the viewport count): thin
-		// bridges of the background's colour, as along the model's
-		// antialiased outline, are cut, so a region cannot leak into the
-		// model through them. Plain byte loops, which the compiler vectorises.
-		static std::vector<unsigned char> ones;
-		ones.assign(w, 1);
-		ParallelRows(vy0, vy1, [&](int ya, int yb) {
-		for (int y = ya; y < yb; ++y) {
-			const size_t r = static_cast<size_t>(y) * w;
-			const unsigned char* s = &same[r];
-			const unsigned char* up = y == vy0 ? ones.data() : s - w;
-			const unsigned char* dn = y == vy1 - 1 ? ones.data() : s + w;
-			unsigned char* o = &bg[r];
-			for (int x = vx0 + 1; x < vx1 - 1; ++x)
-				o[x] = s[x] & s[x - 1] & s[x + 1] & up[x] & dn[x];
-			o[vx0] = s[vx0] & (vx0 + 1 < vx1 ? s[vx0 + 1] : 1) & up[vx0] & dn[vx0];
-			o[vx1 - 1] = s[vx1 - 1] & (vx1 - 2 >= vx0 ? s[vx1 - 2] : 1) & up[vx1 - 1] & dn[vx1 - 1];
-		}
-		});
-		stage(1);
-		// Regions (4-connected), as runs: each row's background is a few
-		// runs, and runs touching across rows are joined (union-find), so a
-		// region costs its runs, not its pixels. A region is background if it
-		// reaches the viewport's edge or covers 1% of it (ZBrush's frame line
-		// encloses most of the canvas, so most of it is the second kind).
-		runs.clear();
-		auto root = [&](int r) {
-			while (runs[r].parent != r) {
-				runs[r].parent = runs[runs[r].parent].parent;
-				r = runs[r].parent;
-			}
-			return r;
-		};
-		size_t prevStart = 0, prevEnd = 0;
-		for (int y = vy0; y < vy1; ++y) {
-			const unsigned char* row = &bg[static_cast<size_t>(y) * w];
-			const size_t curStart = runs.size();
-			size_t p = prevStart;
-			// Eight bytes at a time through long stretches of 0s or 1s.
-			const uint64_t ones8 = 0x0101010101010101ull;
-			for (int x = vx0; x < vx1;) {
-				if (!row[x]) {
-					uint64_t v;
-					while (x + 8 <= vx1 && (memcpy(&v, row + x, 8), v == 0))
-						x += 8;
-					while (x < vx1 && !row[x])
-						++x;
-					continue;
-				}
-				const int x0 = x;
-				uint64_t v;
-				while (x + 8 <= vx1 && (memcpy(&v, row + x, 8), v == ones8))
-					x += 8;
-				while (x < vx1 && row[x])
-					++x;
-				const int id = static_cast<int>(runs.size());
-				runs.push_back({y, x0, x, id, static_cast<size_t>(x - x0), x0 == vx0 || x == vx1 || y == vy0 || y == vy1 - 1, false});
-				while (p < prevEnd && runs[p].x1 <= x0)
-					++p;
-				for (size_t q = p; q < prevEnd && runs[q].x0 < x; ++q) {
-					const int a = root(static_cast<int>(q)), b = root(id);
-					if (a != b)
-						runs[std::max(a, b)].parent = std::min(a, b);
-				}
-			}
-			prevStart = curStart;
-			prevEnd = runs.size();
-		}
-		// Roots have the smallest index of their region, so one pass in
-		// order gathers each region's area and edge into its root.
-		for (size_t i = 0; i < runs.size(); ++i) {
-			const int r = root(static_cast<int>(i));
-			if (r != static_cast<int>(i)) {
-				runs[r].area += runs[i].area;
-				runs[r].edge = runs[r].edge || runs[i].edge;
-			}
-		}
-		const size_t big = std::max<size_t>(2000, static_cast<size_t>(vx1 - vx0) * (vy1 - vy0) / 100);
-		for (size_t i = 0; i < runs.size(); ++i) {
-			const BgRun& r = runs[root(static_cast<int>(i))];
-			runs[i].keep = r.edge || r.area >= big;
-		}
-	}
-	stage(3);
-	// The model everywhere first (a straight copy), then the background runs:
-	// the reference (premultiplied) over the background, opaque or absent
-	// almost everywhere, which needs no blending. In PureRef the background
-	// colour (the panel is drawn below, over the model too).
-	const uint32_t* cap32 = reinterpret_cast<const uint32_t*>(cap);
-	const uint32_t* ref32 = reinterpret_cast<const uint32_t*>(ref);
-	uint32_t* out32 = reinterpret_cast<uint32_t*>(out);
-	// Runs are in row order, so each band of rows has its own runs and rows.
-	std::atomic<size_t> keyed(0);
-	ParallelRows(0, h, [&](int ya, int yb) {
-	const size_t a0 = static_cast<size_t>(ya) * w, a1 = static_cast<size_t>(yb) * w;
-	if (!gpu)
-		for (size_t i = a0; i < a1; ++i)
-			out32[i] = cap32[i] | 0xFF000000u;
-	memset(&gKeyShare[a0], 0, a1 - a0);
-	size_t mine = 0;
-	auto first = std::lower_bound(runs.begin(), runs.end(), ya, [](const BgRun& r, int y) { return r.y < y; });
-	for (auto it = first; it != runs.end() && it->y < yb; ++it) {
-		const BgRun& run = *it;
-		if (!run.keep)
-			continue;
-		const size_t i0 = static_cast<size_t>(run.y) * w;
-		const int len = run.x1 - run.x0;
-		memset(&gKeyShare[i0 + run.x0], 255, len);
-		rowMagenta[run.y] += len;
-		mine += len;
-		for (int x = run.x0; x < run.x1 && !gpu; ++x) {
-			const size_t i = i0 + x;
-			const uint32_t rf = ref32[i];
-			const unsigned a = rf >> 24;
-			if (a == 255) {
-				out32[i] = rf;
-			} else if (a != 0) {
-				const uint32_t c = cap32[i];
-				const unsigned k = 255 - a;
-				uint32_t o = 0xFF000000u;
-				for (int s = 0; s < 24; s += 8) {
-					const unsigned v = (rf >> s & 255) + ((c >> s & 255) * k + 127) / 255;
-					o |= (v > 255 ? 255 : v) << s;
-				}
-				out32[i] = o;
-			}
-		}
-	}
-	keyed += mine;
-	});
-	magenta = keyed;
-	// Per column, only for growing the viewport (one with a fixed viewport
-	// never grows) and the log's spans.
-	if (!gViewFixed)
-		for (const BgRun& run : runs)
-			if (run.keep)
-				for (int x = run.x0; x < run.x1; ++x)
-					++colMagenta[x];
-	model = n - magenta;
-	stage(4);
-	gMagentaShare = n ? 100.0 * magenta / n : 0;
-	if (gViewX1 > gViewX0 && gViewY1 > gViewY0) {
-		// The gizmo: what is not background in the viewport's top right
-		// corner (a square of 30% of its height), when the background shows
-		// in most of that corner (the model is not across it). Its lowest
-		// row so far, plus a margin.
-		const int q = static_cast<int>(std::min(gViewX1 - gViewX0, gViewY1 - gViewY0) * 0.3);
-		const int cx0 = std::max(0, gViewX1 - q), cy0 = std::max(0, gViewY0), cx1 = std::min(w, gViewX1), cy1 = std::min(h, gViewY0 + q);
-		int lowest = -1;
-		size_t other = 0, all = 0;
-		for (int y = cy0; y < cy1; ++y)
-			for (int x = cx0; x < cx1; ++x) {
-				++all;
-				// A few pixels in from the viewport's edge: its border is not the gizmo.
-				if (gKeyShare[static_cast<size_t>(y) * w + x] < 64 && x < cx1 - 4 && y > cy0 + 4) {
-					++other;
-					lowest = y;
-				}
-			}
-		if (all && other * 2 < all && lowest >= 0) {
-			// Raised at once; lowered (to the most seen meanwhile) once it
-			// has been lower for 3 seconds, as after a popup there closes.
-			const int bottom = lowest + 6;
-			static DWORD lowerSince = 0;
-			static int lowerMax = 0;
-			const DWORD now = GetTickCount();
-			int next = gGizmoBottom;
-			if (bottom >= gGizmoBottom) {
-				next = bottom;
-				lowerSince = 0;
-			} else {
-				if (!lowerSince) {
-					lowerSince = now;
-					lowerMax = bottom;
-				}
-				lowerMax = std::max(lowerMax, bottom);
-				if (now - lowerSince >= 3000) {
-					next = lowerMax;
-					lowerSince = 0;
-				}
-			}
-			if (next != gGizmoBottom) {
-				gGizmoBottom = next;
-				if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-					fprintf(f, "%lu view gizmo down to %d (corner %d %d to %d %d)\n", GetTickCount(), gGizmoBottom, cx0, cy0, cx1, cy1);
-					fclose(f);
-				}
-			}
-		}
-	}
-	{
-		// The viewport grows to every row and column the background shows
-		// in (at least 8 pixels of it, so stray magenta in the interface
-		// does not count), from frames where the background spans at least
-		// a third of the document each way (a popup or the model can hide
-		// most of it).
-		int x0 = w, x1 = -1, y0 = h, y1 = -1;
-		for (int x = 0; x < w; ++x)
-			if (colMagenta[x] >= 8) { x0 = std::min(x0, x); x1 = x; }
-		for (int y = 0; y < h; ++y)
-			if (rowMagenta[y] >= 8) { y0 = std::min(y0, y); y1 = y; }
-		// The slowest frame since the last stats line (to here, plus the
-		// present before it), and how many went over 8 ms (a dropped frame at
-		// 120 Hz).
-		LARGE_INTEGER now;
-		QueryPerformanceCounter(&now);
-		// With the reference's redraw before it, when there was one.
-		const double ms = 1000.0 * (now.QuadPart - compStart.QuadPart) / qpf.QuadPart + gStageMs[2];
-		static double worstMs = 0, worstStage[8];
-		static int frames = 0, slow = 0;
-		++frames;
-		if (ms + gStageMs[6] > 8.0)
-			++slow;
-		if (ms + gStageMs[6] > worstMs) {
-			worstMs = ms + gStageMs[6];
-			memcpy(worstStage, gStageMs, sizeof worstStage);
-		}
-		static DWORD statsAt = 0;
-		if (GetTickCount() - statsAt >= 2000) {
-			statsAt = GetTickCount();
-			if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-				// "reference" is redrawing the reference (a zoom, pan or setting
-				// change), "menus" the last frame's menus, panel and Model Opacity
-				// (of it: flyout and cursor checks, changes against the copy,
-				// boxes), "present" handing the frame over (of it: the swap
-				// chain's Present, on the GPU).
-				fprintf(f, "%lu capture method %d, %.1f fps, magenta %.1f%%, background spans %d %d to %d %d, viewport %d %d to %d %d, mode %d, frame %.1f ms to here "
-					"(learn %.1f, match %.1f, regions %.1f, combine %.1f; last reference %.1f, menus %.1f (flyout %.1f, changes %.1f, boxes %.1f), present %.1f (swap %.1f)); "
-					"worst of %d frames %.1f ms (reference %.1f, learn %.1f, match %.1f, regions %.1f, combine %.1f, menus %.1f, present %.1f), %d over 8 ms\n",
-					statsAt, gCaptureMethod, gFps, gMagentaShare, x0, y0, x1, y1, gViewX0, gViewY0, gViewX1, gViewY1, gMode, ms,
-					gStageMs[0], gStageMs[1], gStageMs[3], gStageMs[4], gStageMs[2], gStageMs[5], gMenuMs[0], gMenuMs[1], gMenuMs[2], gStageMs[6],
-					gStageMs[7], frames, worstMs, worstStage[2], worstStage[0], worstStage[1], worstStage[3], worstStage[4], worstStage[5], worstStage[6], slow);
-				fclose(f);
-			}
-			worstMs = 0;
-			frames = slow = 0;
-		}
-		if (!gViewFixed && x1 - x0 >= w / 3 && y1 - y0 >= h / 3) {
-			const bool had = gViewX1 > gViewX0;
-			const int nx0 = had ? std::min(gViewX0, x0) : x0, ny0 = had ? std::min(gViewY0, y0) : y0;
-			const int nx1 = had ? std::max(gViewX1, x1 + 1) : x1 + 1, ny1 = had ? std::max(gViewY1, y1 + 1) : y1 + 1;
-			if (nx0 != gViewX0 || ny0 != gViewY0 || nx1 != gViewX1 || ny1 != gViewY1) {
-				gViewX0 = nx0;
-				gViewY0 = ny0;
-				gViewX1 = nx1;
-				gViewY1 = ny1;
-				EnterCriticalSection(&gOverlayLock);
-				gRedrawPending = true;
-				LeaveCriticalSection(&gOverlayLock);
-				if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-					fprintf(f, "%lu viewport %d %d to %d %d of %d x %d\n", GetTickCount(), gViewX0, gViewY0, gViewX1, gViewY1, w, h);
-					fclose(f);
-				}
-			}
-		}
-	}
-	gModelPixels = static_cast<double>(model);
-	// Followed in every mode, so a menu open when the panel appears or moves
-	// is known.
-	UpdateMenus(st, w, h);
-	if (gpu) {
-		// The rest, per pixel, is the GPU's (the same rules, in its shader).
-		std::vector<DrawOp> on;
-		if (gAdjust && gMode == 0)
-			DrawGizmo(st, w, h, on);
-		stage(5);
-		GpuCompose(st, on);
-		stage(6);
-		return;
-	}
-	// Classic with Model Opacity under 100: the reference shows through the
-	// model too, as with Image Plane. ZBrush can only blend its model with
-	// the canvas, and the reference is not on it, so the overlay does it. Not
-	// over ZBrush's menu pixels, an open flyout (found from its backdrop, so
-	// always a real one; build 142 blended over the submenu) or the view
-	// gizmo. Build 141 also left out whole menu boxes: with the JRef palette
-	// open, strips of the model redrawn as the palette grew were taken as
-	// menus and stayed solid until the cursor reached the canvas.
-	if (gMode == 0 && gModelOpacity < 100) {
-		int vx0, vy0, vx1, vy1;
-		ViewportRect(w, h, vx0, vy0, vx1, vy1);
-		const int gizmoX = vx1 - static_cast<int>(std::min(vx1 - vx0, vy1 - vy0) * 0.3);
-		const int m = (100 - gModelOpacity) * 256 / 100;
-		const bool menus = gMenuOpen || gMenuBakedCount;
-		ParallelRows(vy0, vy1, [&](int ya, int yb) {
-		for (int y = ya; y < yb; ++y) {
-			const size_t i0 = static_cast<size_t>(y) * w;
-			const bool gizmoRow = y < gGizmoBottom;
-			const bool flyoutRow = gFlyout.right > gFlyout.left && y >= gFlyout.top && y < gFlyout.bottom;
-			for (int x = vx0; x < vx1; ++x) {
-				const size_t i = i0 + x;
-				const uint32_t rf = ref32[i];
-				const int a = static_cast<int>(rf >> 24);
-				if (!a || gKeyShare[i] || (gizmoRow && x >= gizmoX) || (menus && MenuPixel(i, cap32)) ||
-					(flyoutRow && x >= gFlyout.left && x < gFlyout.right))
-					continue;
-				// ref is premultiplied: rf - c * a is a * (reference - model).
-				const uint32_t c = cap32[i];
-				uint32_t o = 0xFF000000u;
-				for (int s = 0; s < 24; s += 8) {
-					const int cv = static_cast<int>(c >> s & 255), rv = static_cast<int>(rf >> s & 255);
-					const int v = cv + (rv - cv * a / 255) * m / 256;
-					o |= static_cast<uint32_t>(v < 0 ? 0 : v > 255 ? 255 : v) << s;
-				}
-				out32[i] = o;
-			}
-		}
-		});
-	}
-	if (gMode == 1) {
-		// PureRef: the panel is solid over the model and the view gizmo (the
-		// head in the viewport's top right). With the cursor over it, it is
-		// see-through (40%) and the gizmo shows in front; it never goes
-		// (builds 118 to 120 hid it). ZBrush's menus are always in front:
-		// their pixels are left to ZBrush, the panel solid around them.
-		int px, py, pw, ph;
-		PanelRect(w, h, px, py, pw, ph);
-		const int ex0 = std::max(0, px), ex1 = std::min(w, px + pw);
-		int gvx0, gvy0, gvx1, gvy1;
-		ViewportRect(w, h, gvx0, gvy0, gvx1, gvy1);
-		const int gizmoX = gvx1 - static_cast<int>(std::min(gvx1 - gvx0, gvy1 - gvy0) * 0.3);
-		const uint32_t* cap32 = reinterpret_cast<const uint32_t*>(gCapture.bits);
-		const bool menus = gMenuOpen || gMenuBakedCount;
-		const bool hover = gPanelAside;
-		const unsigned a = 102;
-		// A menu's whole box is ZBrush's (a flyout's see-through backdrop
-		// over the model changes it too little to be found pixel by pixel).
-		std::vector<std::pair<int, int>> spans;
-		for (int y = std::max(0, py); y < py + ph && y < h; ++y) {
-			const size_t i0 = static_cast<size_t>(y) * w;
-			const uint32_t* src = reinterpret_cast<const uint32_t*>(gRefLayer.bits) + i0;
-			uint32_t* dst = reinterpret_cast<uint32_t*>(gOutput.bits) + i0;
-			const bool gizmoRow = hover && y < gGizmoBottom && gKeyShare.size() == static_cast<size_t>(w) * h;
-			spans.clear();
-			for (const RECT& r : gMenuBoxes)
-				if (y >= r.top && y < r.bottom)
-					spans.push_back({static_cast<int>(r.left), static_cast<int>(r.right)});
-			// And an open flyout's, found from its backdrop round the canvas.
-			if (gFlyout.right > gFlyout.left && y >= gFlyout.top && y < gFlyout.bottom)
-				spans.push_back({static_cast<int>(gFlyout.left), static_cast<int>(gFlyout.right)});
-			for (int x = ex0; x < ex1; ++x) {
-				bool inBox = false;
-				for (const auto& s : spans)
-					inBox |= x >= s.first && x < s.second;
-				if (inBox || (menus && MenuPixel(i0 + x, cap32))) {
-					dst[x] = 0;
-				} else if (!hover) {
-					dst[x] = src[x] | 0xFF000000u;
-				} else if (gizmoRow && x >= gizmoX && gKeyShare[i0 + x] < 64) {
-					dst[x] = 0;
-				} else {
-					const uint32_t s = src[x];
-					dst[x] = a << 24 | ((s >> 16 & 255) * a / 255) << 16 | ((s >> 8 & 255) * a / 255) << 8 | (s & 255) * a / 255;
-				}
-			}
-		}
-	}
-	{
-		// Outside the viewport (ZBrush's interface over the document's edges)
-		// and over ZBrush's other windows the overlay is see-through, so
-		// ZBrush's menus and popups show as they are, never covered.
-		int vx0, vy0, vx1, vy1;
-		ViewportRect(w, h, vx0, vy0, vx1, vy1);
-		uint32_t* o = reinterpret_cast<uint32_t*>(gOutput.bits);
-		for (int y = 0; y < h; ++y) {
-			uint32_t* row = o + static_cast<size_t>(y) * w;
-			if (y < vy0 || y >= vy1) {
-				memset(row, 0, static_cast<size_t>(w) * 4);
-				continue;
-			}
-			memset(row, 0, static_cast<size_t>(vx0) * 4);
-			memset(row + vx1, 0, static_cast<size_t>(w - vx1) * 4);
-		}
-		const int sx = static_cast<int>(st.screenX), sy = static_cast<int>(st.screenY);
-		for (const RECT& r : gUiRects) {
-			const int x0 = std::max(0, static_cast<int>(r.left) - sx), x1 = std::min(w, static_cast<int>(r.right) - sx);
-			const int y0 = std::max(0, static_cast<int>(r.top) - sy), y1 = std::min(h, static_cast<int>(r.bottom) - sy);
-			for (int y = y0; y < y1; ++y)
-				if (x1 > x0)
-					memset(o + static_cast<size_t>(y) * w + x0, 0, static_cast<size_t>(x1 - x0) * 4);
-		}
-	}
-	if (gAdjust && gMode == 0) {
-		std::vector<DrawOp> on;
-		DrawGizmo(st, w, h, on);
-		RunOps(gOutput, on);
-	}
-	stage(5);
-	Present(wnd, st, gOutput, 255);
-	stage(6);
-}
-
-// Checks that the overlay really is left out of screen captures: shows it
-// solid green and looks for green in a BitBlt of the screen under it.
-static bool ExclusionWorks(HWND wnd, const OverlayState& st)
-{
-#ifdef RS_TEST_HIDE_CAPTURE
-	return true;
-#endif
-	const int w = gOutput.w, h = gOutput.h;
-	uint32_t* out = reinterpret_cast<uint32_t*>(gOutput.bits);
-	for (size_t i = 0, n = static_cast<size_t>(w) * h; i < n; ++i)
-		out[i] = 0xff00ff00;
-	Present(wnd, st, gOutput, 255);
-	Sleep(100);
-	HDC screen = GetDC(nullptr);
-	BitBlt(gCapture.dc, 0, 0, w, h, screen, static_cast<int>(st.screenX), static_cast<int>(st.screenY), SRCCOPY);
-	ReleaseDC(nullptr, screen);
-	GdiFlush();
-	const uint32_t* cap = reinterpret_cast<const uint32_t*>(gCapture.bits);
-	size_t green = 0, n = static_cast<size_t>(w) * h;
-	for (size_t i = 0; i < n; i += 7)
-		if ((cap[i] & 0xffffff) == 0x00ff00)
-			++green;
-	return green * 7 < n / 2;
-}
-
-// The GPU compositor (build 145). The CPU still finds the background and
-// ZBrush's menus (gKeyShare, gMenuMask, gMenuBaked); the GPU draws the
-// reference layer from the same drawing steps as the CPU (DrawOp), and one
-// shader makes each frame from ZBrush's frame, that layer and those masks by
-// the rules Composite's CPU path follows. The overlay window has no bitmap of
-// its own: a DirectComposition swap chain shows the frames (premultiplied
-// alpha). On the CPU, redrawing the reference for a zoom step took 6 ms
-// (71 ms before build 144) and the per-pixel combining 1.5 to 2.5 ms a frame.
-// A self-test at start checks that the window shows what it draws and lets
-// clicks through; otherwise the layered window drawn by the CPU is used.
-static const char kGpuShaders[] = R"(
-cbuffer C : register(b0) {
-	float4 rect;
-	float4 color;
-	float2 target; float alphaScale; float gammaExp;
-	float sat; int mode; int hover; int menus;
-	int4 viewport;
-	int4 panel;
-	int4 flyout;
-	int gizmoX; int gizmoBottom; float blendM; int boxCount;
-	int uiCount; float rot; float back; int pad;
-	int4 boxes[16];
-	int4 ui[16];
-};
-Texture2D t0 : register(t0);
-Texture2D t1 : register(t1);
-Texture2D t2 : register(t2);
-Texture2D t3 : register(t3);
-Texture2D t4 : register(t4);
-SamplerState smp : register(s0);
-struct VO { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
-VO vs(uint id : SV_VertexID) {
-	float2 c = float2(id & 1, id >> 1);
-	float2 p = lerp(rect.xy, rect.zw, c);
-	// An image turned about its centre (clockwise on screen, y down).
-	float2 m = (rect.xy + rect.zw) * 0.5, d = p - m;
-	float cs = cos(rot), sn = sin(rot);
-	p = m + float2(d.x * cs - d.y * sn, d.x * sn + d.y * cs);
-	VO o;
-	o.pos = float4(p.x / target.x * 2 - 1, 1 - p.y / target.y * 2, 0, 1);
-	o.uv = c;
-	return o;
-}
-float4 fill(VO i) : SV_Target { return color; }
-// An image (straight alpha): saturation, gamma, then premultiplied.
-float4 image(VO i) : SV_Target {
-	float4 c = t0.Sample(smp, i.uv);
-	float l = dot(c.rgb, float3(0.3008, 0.5859, 0.1133));
-	float3 rgb = pow(saturate(l + (c.rgb - l) * sat), gammaExp);
-	float a = c.a * alphaScale;
-	return float4(rgb * a, a);
-}
-bool In(int4 r, int2 p) { return p.x >= r.x && p.x < r.z && p.y >= r.y && p.y < r.w; }
-// t0 ZBrush's frame, t1 the reference layer (premultiplied), t2 background
-// (gKeyShare), t3 and t4 menu pixels (gMenuMask, gMenuBaked).
-float4 compose(VO i) : SV_Target {
-	int2 p = int2(i.pos.xy);
-	int3 l = int3(p, 0);
-	float4 cap = float4(t0.Load(l).rgb, 1);
-	float4 rf = t1.Load(l);
-	bool bg = t2.Load(l).r > 0.5;
-	float4 o = cap;
-	if (bg)
-		o = rf + cap * (1 - rf.a);
-	bool menuPix = ((menus & 1) != 0 && t3.Load(l).r > 0) || ((menus & 2) != 0 && t4.Load(l).r > 0);
-	bool inFly = In(flyout, p);
-	bool inView = In(viewport, p);
-	bool gizmo = p.y < gizmoBottom && p.x >= gizmoX;
-	bool inBox = inFly;
-	for (int k = 0; k < boxCount; ++k)
-		inBox = inBox || In(boxes[k], p);
-	if (mode == 0 && blendM > 0 && !bg && inView && rf.a > 0 && !gizmo && !menuPix && !inBox)
-		o = float4(cap.rgb + (rf.rgb - cap.rgb * rf.a) * blendM, 1);
-	// Classic: a menu's whole box is ZBrush's, the canvas behind it plain
-	// grey (build 206 showed the reference through the ZPlugin palette's
-	// see-through backdrop, only PureRef's panel kept out of the boxes).
-	if (mode == 0 && (inBox || menuPix))
-		o = bg ? float4(back, back, back, 1) : cap;
-	if (mode == 1 && In(panel, p)) {
-		if (inBox || menuPix)
-			o = 0;
-		else if (hover == 0)
-			o = float4(rf.rgb, 1);
-		else if (gizmo && !bg)
-			o = 0;
-		else
-			o = float4(rf.rgb * 0.4, 0.4);
-	}
-	if (!inView)
-		o = 0;
-	for (int k = 0; k < uiCount; ++k)
-		if (In(ui[k], p))
-			o = 0;
-	return o;
-}
-)";
-
-struct GpuConsts {
-	float rect[4];
-	float color[4];
-	float target[2], alphaScale, gammaExp;
-	float sat;
-	int mode, hover, menus;
-	int viewport[4];
-	int panel[4];
-	int flyout[4];
-	int gizmoX, gizmoBottom;
-	float blendM;
-	int boxCount;
-	int uiCount;
-	float rot;  // radians, for a turned image
-	float back;  // gBackGrey, 0-1
-	int pad;
-	int boxes[16][4];
-	int ui[16][4];
-};
-
-template <typename T>
-static void SafeRelease(T*& p)
-{
-	if (p)
-		p->Release();
-	p = nullptr;
-}
-
-struct GpuTex {
-	ID3D11Texture2D* t = nullptr;
-	ID3D11ShaderResourceView* srv = nullptr;
-	ID3D11RenderTargetView* rtv = nullptr;
-	void Release()
-	{
-		SafeRelease(rtv);
-		SafeRelease(srv);
-		SafeRelease(t);
-	}
-	bool Create(ID3D11Device* dev, int w, int h, DXGI_FORMAT format, bool target)
-	{
-		Release();
-		D3D11_TEXTURE2D_DESC d = {};
-		d.Width = w;
-		d.Height = h;
-		d.MipLevels = 1;
-		d.ArraySize = 1;
-		d.Format = format;
-		d.SampleDesc.Count = 1;
-		d.Usage = D3D11_USAGE_DEFAULT;
-		d.BindFlags = D3D11_BIND_SHADER_RESOURCE | (target ? D3D11_BIND_RENDER_TARGET : 0);
-		if (FAILED(dev->CreateTexture2D(&d, nullptr, &t)) || FAILED(dev->CreateShaderResourceView(t, nullptr, &srv)) ||
-			(target && FAILED(dev->CreateRenderTargetView(t, nullptr, &rtv)))) {
-			Release();
-			return false;
-		}
-		return true;
-	}
-};
-
-struct GpuOverlay {
-	bool ready = false;
-	HWND wnd = nullptr;
-	ID3D11Device* dev = nullptr;
-	ID3D11DeviceContext* ctx = nullptr;
-	IDCompositionDevice* dcomp = nullptr;
-	IDCompositionTarget* target = nullptr;
-	IDCompositionVisual* visual = nullptr;
-	IDXGISwapChain1* chain = nullptr;
-	ID3D11RenderTargetView* backRtv = nullptr;
-	int chainW = 0, chainH = 0;
-	ID3D11VertexShader* vs = nullptr;
-	ID3D11PixelShader* psFill = nullptr;
-	ID3D11PixelShader* psImage = nullptr;
-	ID3D11PixelShader* psCompose = nullptr;
-	ID3D11Buffer* cb = nullptr;
-	ID3D11SamplerState* sampler = nullptr;
-	ID3D11BlendState* over = nullptr;
-	ID3D11RasterizerState* raster = nullptr;
-	GpuTex cap, ref, key, menuMask, menuBaked;
-	std::vector<unsigned char> keyCopy, maskCopy, bakedCopy;  // what those textures hold (UploadChanged)
-	ID3D11Texture2D* readback = nullptr;
-	int w = 0, h = 0;
-	LONG winX = 0, winY = 0;
-	int winW = 0, winH = 0;
-	struct ImageTex {
-		unsigned serial;
-		ID3D11Texture2D* t;
-		ID3D11ShaderResourceView* srv;
-		DWORD usedAt;
-	};
-	std::vector<ImageTex> images;
-	volatile bool snapWanted = false;
-	volatile bool snapDone = false;
-	std::string why;  // for the log: what failed
-
-	void Release()
-	{
-		for (ImageTex& im : images) {
-			SafeRelease(im.srv);
-			SafeRelease(im.t);
-		}
-		images.clear();
-		cap.Release();
-		ref.Release();
-		key.Release();
-		menuMask.Release();
-		menuBaked.Release();
-		SafeRelease(readback);
-		SafeRelease(backRtv);
-		SafeRelease(chain);
-		SafeRelease(visual);
-		SafeRelease(target);
-		SafeRelease(dcomp);
-		SafeRelease(raster);
-		SafeRelease(over);
-		SafeRelease(sampler);
-		SafeRelease(cb);
-		SafeRelease(psCompose);
-		SafeRelease(psImage);
-		SafeRelease(psFill);
-		SafeRelease(vs);
-		SafeRelease(ctx);
-		SafeRelease(dev);
-		gGpuDev = nullptr;
-		gGpuCapTex = nullptr;
-		gGpuCapW = gGpuCapH = 0;
-		chainW = chainH = w = h = 0;
-		ready = false;
-	}
-
-	bool Fail(const char* what)
-	{
-		why = what;
-		Release();
-		return false;
-	}
-
-	// On the window capture's device when there is one (shared), so its
-	// frames are copied on the GPU.
-	bool Init(HWND window, ID3D11Device* shared)
-	{
-		Release();
-		wnd = window;
-		if (shared) {
-			dev = shared;
-			dev->AddRef();
-			dev->GetImmediateContext(&ctx);
-		} else if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
-					   D3D11_SDK_VERSION, &dev, nullptr, &ctx))) {
-			return Fail("no Direct3D 11 device");
-		}
-		auto compile = [&](const char* entry, const char* profile, ID3DBlob** out) {
-			ID3DBlob* errors = nullptr;
-			const HRESULT hr = D3DCompile(kGpuShaders, sizeof(kGpuShaders) - 1, "jref", nullptr, nullptr, entry, profile,
-				D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, out, &errors);
-			if (errors) {
-				if (FAILED(hr))
-					why = static_cast<const char*>(errors->GetBufferPointer());
-				errors->Release();
-			}
-			return SUCCEEDED(hr);
-		};
-		ID3DBlob* blob = nullptr;
-		if (!compile("vs", "vs_5_0", &blob))
-			return Fail(("vertex shader: " + why).c_str());
-		const HRESULT hv = dev->CreateVertexShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &vs);
-		blob->Release();
-		if (FAILED(hv))
-			return Fail("vertex shader not created");
-		const char* entries[3] = {"fill", "image", "compose"};
-		ID3D11PixelShader** shaders[3] = {&psFill, &psImage, &psCompose};
-		for (int k = 0; k < 3; ++k) {
-			if (!compile(entries[k], "ps_5_0", &blob))
-				return Fail(("pixel shader: " + why).c_str());
-			const HRESULT hp = dev->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, shaders[k]);
-			blob->Release();
-			if (FAILED(hp))
-				return Fail("pixel shader not created");
-		}
-		D3D11_BUFFER_DESC bd = {};
-		bd.ByteWidth = sizeof(GpuConsts);
-		bd.Usage = D3D11_USAGE_DYNAMIC;
-		bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-		bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-		D3D11_SAMPLER_DESC sd = {};
-		sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-		sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-		sd.MaxLOD = D3D11_FLOAT32_MAX;
-		// Premultiplied "over", as DrawLevels blends.
-		D3D11_BLEND_DESC bl = {};
-		bl.RenderTarget[0].BlendEnable = TRUE;
-		bl.RenderTarget[0].SrcBlend = bl.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
-		bl.RenderTarget[0].DestBlend = bl.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
-		bl.RenderTarget[0].BlendOp = bl.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
-		bl.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-		D3D11_RASTERIZER_DESC rd = {};
-		rd.FillMode = D3D11_FILL_SOLID;
-		rd.CullMode = D3D11_CULL_NONE;
-		rd.ScissorEnable = TRUE;
-		if (FAILED(dev->CreateBuffer(&bd, nullptr, &cb)) || FAILED(dev->CreateSamplerState(&sd, &sampler)) ||
-			FAILED(dev->CreateBlendState(&bl, &over)) || FAILED(dev->CreateRasterizerState(&rd, &raster)))
-			return Fail("pipeline states not created");
-		IDXGIDevice* dxgi = nullptr;
-		dev->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgi));
-		const HRESULT hc = dxgi ? DCompositionCreateDevice(dxgi, __uuidof(IDCompositionDevice), reinterpret_cast<void**>(&dcomp)) : E_FAIL;
-		if (dxgi)
-			dxgi->Release();
-		if (FAILED(hc) || FAILED(dcomp->CreateTargetForHwnd(wnd, TRUE, &target)) || FAILED(dcomp->CreateVisual(&visual)) ||
-			FAILED(target->SetRoot(visual)))
-			return Fail("DirectComposition not set up");
-		ready = true;
-		gGpuDev = dev;
-		return true;
-	}
-
-	bool EnsureChain(int cw, int ch)
-	{
-		if (chain && cw == chainW && ch == chainH)
-			return true;
-		SafeRelease(backRtv);
-		if (chain) {
-			ctx->OMSetRenderTargets(0, nullptr, nullptr);
-			if (FAILED(chain->ResizeBuffers(2, cw, ch, DXGI_FORMAT_B8G8R8A8_UNORM, 0)))
-				return false;
-		} else {
-			IDXGIDevice* dxgi = nullptr;
-			IDXGIAdapter* adapter = nullptr;
-			IDXGIFactory2* factory = nullptr;
-			dev->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgi));
-			if (dxgi)
-				dxgi->GetAdapter(&adapter);
-			if (adapter)
-				adapter->GetParent(__uuidof(IDXGIFactory2), reinterpret_cast<void**>(&factory));
-			DXGI_SWAP_CHAIN_DESC1 d = {};
-			d.Width = cw;
-			d.Height = ch;
-			d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-			d.SampleDesc.Count = 1;
-			d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-			d.BufferCount = 2;
-			d.Scaling = DXGI_SCALING_STRETCH;
-			d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-			d.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
-			const HRESULT hr = factory ? factory->CreateSwapChainForComposition(dev, &d, nullptr, &chain) : E_FAIL;
-			SafeRelease(factory);
-			SafeRelease(adapter);
-			SafeRelease(dxgi);
-			if (FAILED(hr) || FAILED(visual->SetContent(chain)) || FAILED(dcomp->Commit()))
-				return false;
-		}
-		ID3D11Texture2D* back = nullptr;
-		if (FAILED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back))))
-			return false;
-		const HRESULT hr = dev->CreateRenderTargetView(back, nullptr, &backRtv);
-		back->Release();
-		if (FAILED(hr))
-			return false;
-		chainW = cw;
-		chainH = ch;
-		return true;
-	}
-
-	// The w x h textures the frames are made from.
-	bool EnsureSize(int nw, int nh)
-	{
-		if (nw == w && nh == h && cap.t)
-			return true;
-		gGpuCapTex = nullptr;
-		gGpuCapW = gGpuCapH = 0;
-		gGpuCapFresh = false;
-		SafeRelease(readback);
-		keyCopy.clear();
-		maskCopy.clear();
-		bakedCopy.clear();
-		if (!cap.Create(dev, nw, nh, DXGI_FORMAT_B8G8R8A8_UNORM, false) || !ref.Create(dev, nw, nh, DXGI_FORMAT_B8G8R8A8_UNORM, true) ||
-			!key.Create(dev, nw, nh, DXGI_FORMAT_R8_UNORM, false) || !menuMask.Create(dev, nw, nh, DXGI_FORMAT_R8_UNORM, false) ||
-			!menuBaked.Create(dev, nw, nh, DXGI_FORMAT_R8_UNORM, false)) {
-			w = h = 0;
-			return false;
-		}
-		const float clear[4] = {0, 0, 0, 0};
-		ctx->ClearRenderTargetView(ref.rtv, clear);
-		w = nw;
-		h = nh;
-		gGpuCapTex = cap.t;
-		gGpuCapW = w;
-		gGpuCapH = h;
-		return true;
-	}
-
-	// A one-byte-per-pixel map sent to its texture: only the band of rows
-	// that changed since the last send (copy holds what the texture has), and
-	// nothing when none did. Sending the whole background map (2 MB) and both
-	// menu maps every frame made most of the 1.5 to 2.5 ms hand-off (build 145).
-	void UploadChanged(GpuTex& t, const unsigned char* src, std::vector<unsigned char>& copy, int tw, int th)
-	{
-		const size_t n = static_cast<size_t>(tw) * th;
-		int y0 = 0, y1 = th;
-		if (copy.size() == n) {
-			while (y0 < th && !memcmp(src + static_cast<size_t>(y0) * tw, &copy[static_cast<size_t>(y0) * tw], tw))
-				++y0;
-			if (y0 == th)
-				return;
-			while (y1 > y0 && !memcmp(src + static_cast<size_t>(y1 - 1) * tw, &copy[static_cast<size_t>(y1 - 1) * tw], tw))
-				--y1;
-		} else {
-			copy.resize(n);
-		}
-		const D3D11_BOX box = {0, static_cast<UINT>(y0), 0, static_cast<UINT>(tw), static_cast<UINT>(y1), 1};
-		ctx->UpdateSubresource(t.t, 0, &box, src + static_cast<size_t>(y0) * tw, tw, 0);
-		memcpy(&copy[static_cast<size_t>(y0) * tw], src + static_cast<size_t>(y0) * tw, static_cast<size_t>(y1 - y0) * tw);
-	}
-
-	void SetConsts(const GpuConsts& c)
-	{
-		D3D11_MAPPED_SUBRESOURCE m;
-		if (SUCCEEDED(ctx->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-			memcpy(m.pData, &c, sizeof(c));
-			ctx->Unmap(cb, 0);
-		}
-	}
-
-	// A texture of the image (its levels as mips), made once per image.
-	ID3D11ShaderResourceView* ImageSrv(const std::vector<Level>* levels)
-	{
-		const ImageCache* entry = ImageEntry(levels);
-		if (!entry || levels->empty())
-			return nullptr;
-		for (ImageTex& im : images)
-			if (im.serial == entry->serial) {
-				im.usedAt = GetTickCount();
-				return im.srv;
-			}
-		const Level& top = (*levels)[0];
-		if (top.w > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || top.h > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)
-			return nullptr;
-		if (images.size() >= 6) {
-			size_t oldest = 0;
-			for (size_t i = 1; i < images.size(); ++i)
-				if (static_cast<int>(images[i].usedAt - images[oldest].usedAt) < 0)
-					oldest = i;
-			SafeRelease(images[oldest].srv);
-			SafeRelease(images[oldest].t);
-			images.erase(images.begin() + oldest);
-		}
-		D3D11_TEXTURE2D_DESC d = {};
-		d.Width = top.w;
-		d.Height = top.h;
-		d.MipLevels = static_cast<UINT>(levels->size());
-		d.ArraySize = 1;
-		d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-		d.SampleDesc.Count = 1;
-		d.Usage = D3D11_USAGE_IMMUTABLE;
-		d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-		std::vector<D3D11_SUBRESOURCE_DATA> init(levels->size());
-		for (size_t i = 0; i < levels->size(); ++i) {
-			init[i].pSysMem = (*levels)[i].px.data();
-			init[i].SysMemPitch = (*levels)[i].w * 4;
-		}
-		ImageTex im = {entry->serial, nullptr, nullptr, GetTickCount()};
-		if (FAILED(dev->CreateTexture2D(&d, init.data(), &im.t)) || FAILED(dev->CreateShaderResourceView(im.t, nullptr, &im.srv))) {
-			SafeRelease(im.t);
-			return nullptr;
-		}
-		images.push_back(im);
-		return im.srv;
-	}
-
-	// The drawing steps on a tw x th target, as RunOps does them on the CPU.
-	void DrawOps(ID3D11RenderTargetView* rtv, int tw, int th, const std::vector<DrawOp>& ops)
-	{
-		if (ops.empty())
-			return;
-		D3D11_VIEWPORT vp = {0, 0, static_cast<float>(tw), static_cast<float>(th), 0, 1};
-		ctx->OMSetRenderTargets(1, &rtv, nullptr);
-		ctx->RSSetViewports(1, &vp);
-		ctx->RSSetState(raster);
-		ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-		ctx->IASetInputLayout(nullptr);
-		ctx->VSSetShader(vs, nullptr, 0);
-		ctx->VSSetConstantBuffers(0, 1, &cb);
-		ctx->PSSetConstantBuffers(0, 1, &cb);
-		ctx->PSSetSamplers(0, 1, &sampler);
-		GpuConsts c = {};
-		c.target[0] = static_cast<float>(tw);
-		c.target[1] = static_cast<float>(th);
-		c.gammaExp = 100.0f / gGamma;
-		c.sat = gSat / 100.0f;
-		for (const DrawOp& o : ops) {
-			D3D11_RECT clip = {std::max(0, o.x0), std::max(0, o.y0), std::min(tw, o.x1), std::min(th, o.y1)};
-			c.rot = 0;
-			if (o.image) {
-				double bx0 = o.ix, by0 = o.iy, bx1 = o.ix + o.iw, by1 = o.iy + o.ih;
-				if (o.rot != 0) {
-					TurnedBounds(o.ix, o.iy, o.iw, o.ih, o.rot, bx0, by0, bx1, by1);
-					c.rot = static_cast<float>(o.rot * kPi / 180);
-				}
-				clip.left = std::max<LONG>(clip.left, static_cast<LONG>(floor(bx0)));
-				clip.top = std::max<LONG>(clip.top, static_cast<LONG>(floor(by0)));
-				clip.right = std::min<LONG>(clip.right, static_cast<LONG>(ceil(bx1)));
-				clip.bottom = std::min<LONG>(clip.bottom, static_cast<LONG>(ceil(by1)));
-			}
-			if (clip.right <= clip.left || clip.bottom <= clip.top)
-				continue;
-			ID3D11ShaderResourceView* srv = nullptr;
-			if (o.image) {
-				srv = ImageSrv(o.levels);
-				if (!srv || o.iw <= 0 || o.ih <= 0)
-					continue;
-				c.rect[0] = static_cast<float>(o.ix);
-				c.rect[1] = static_cast<float>(o.iy);
-				c.rect[2] = static_cast<float>(o.ix + o.iw);
-				c.rect[3] = static_cast<float>(o.iy + o.ih);
-				c.alphaScale = o.alpha / 255.0f;
-			} else {
-				c.rect[0] = static_cast<float>(clip.left);
-				c.rect[1] = static_cast<float>(clip.top);
-				c.rect[2] = static_cast<float>(clip.right);
-				c.rect[3] = static_cast<float>(clip.bottom);
-				c.color[0] = (o.argb >> 16 & 255) / 255.0f;
-				c.color[1] = (o.argb >> 8 & 255) / 255.0f;
-				c.color[2] = (o.argb & 255) / 255.0f;
-				c.color[3] = (o.argb >> 24 & 255) / 255.0f;
-			}
-			SetConsts(c);
-			ctx->RSSetScissorRects(1, &clip);
-			ctx->OMSetBlendState(o.image ? over : nullptr, nullptr, 0xFFFFFFFFu);
-			ctx->PSSetShader(o.image ? psImage : psFill, nullptr, 0);
-			ctx->PSSetShaderResources(0, 1, &srv);
-			ctx->Draw(4, 0);
-		}
-		ID3D11ShaderResourceView* none = nullptr;
-		ctx->PSSetShaderResources(0, 1, &none);
-	}
-
-	bool DrawRef(int nw, int nh, const std::vector<DrawOp>& ops)
-	{
-		if (!EnsureSize(nw, nh))
-			return false;
-		DrawOps(ref.rtv, w, h, ops);
-		return true;
-	}
-
-	// Puts the window where the overlay is and shows the frame.
-	void Show(const OverlayState& st, int fw, int fh)
-	{
-		const LONG x = static_cast<LONG>(st.screenX), y = static_cast<LONG>(st.screenY);
-		if (x != winX || y != winY || fw != winW || fh != winH) {
-			SetWindowPos(wnd, nullptr, x, y, fw, fh, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
-			winX = x;
-			winY = y;
-			winW = fw;
-			winH = fh;
-		}
-		LARGE_INTEGER p0, p1, pf;
-		QueryPerformanceCounter(&p0);
-		chain->Present(0, 0);
-		QueryPerformanceCounter(&p1);
-		QueryPerformanceFrequency(&pf);
-		gStageMs[7] = 1000.0 * (p1.QuadPart - p0.QuadPart) / pf.QuadPart;
-		if (!IsWindowVisible(wnd))
-			ShowWindow(wnd, SW_SHOWNOACTIVATE);
-	}
-
-	// A frame drawn by the CPU (premultiplied BGRA), straight into the swap chain.
-	bool PresentBuffer(const OverlayState& st, Buffer32& buf)
-	{
-		if (!EnsureChain(buf.w, buf.h))
-			return false;
-		ID3D11Texture2D* back = nullptr;
-		if (FAILED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back))))
-			return false;
-		ctx->UpdateSubresource(back, 0, nullptr, buf.bits, buf.w * 4, 0);
-		back->Release();
-		Show(st, buf.w, buf.h);
-		return true;
-	}
-
-	// Copies the frame about to be shown into gOutput (RSSnapshot).
-	void Snapshot()
-	{
-		ID3D11Texture2D* back = nullptr;
-		if (FAILED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back))))
-			return;
-		if (!readback) {
-			D3D11_TEXTURE2D_DESC d;
-			back->GetDesc(&d);
-			d.Usage = D3D11_USAGE_STAGING;
-			d.BindFlags = 0;
-			d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-			d.MiscFlags = 0;
-			dev->CreateTexture2D(&d, nullptr, &readback);
-		}
-		if (readback && gOutput.w == chainW && gOutput.h == chainH) {
-			ctx->CopyResource(readback, back);
-			D3D11_MAPPED_SUBRESOURCE m;
-			if (SUCCEEDED(ctx->Map(readback, 0, D3D11_MAP_READ, 0, &m))) {
-				for (int y = 0; y < chainH; ++y)
-					memcpy(gOutput.bits + static_cast<size_t>(y) * chainW * 4, static_cast<BYTE*>(m.pData) + static_cast<size_t>(y) * m.RowPitch,
-						static_cast<size_t>(chainW) * 4);
-				ctx->Unmap(readback, 0);
-			}
-		}
-		back->Release();
-	}
-
-	// One frame, by Composite's rules (see the shader), with the drawing
-	// steps "on" (the Adjust Image handles) over it.
-	void Compose(const OverlayState& st, const std::vector<DrawOp>& on)
-	{
-		const int fw = gCapture.w, fh = gCapture.h;
-		if (!EnsureSize(fw, fh) || !EnsureChain(fw, fh))
-			return;
-		const size_t n = static_cast<size_t>(fw) * fh;
-		if (!gGpuCapFresh) {
-			ctx->UpdateSubresource(cap.t, 0, nullptr, gCapture.bits, fw * 4, 0);
-			gGpuCapFresh = true;
-		}
-		if (gKeyShare.size() == n)
-			UploadChanged(key, gKeyShare.data(), keyCopy, fw, fh);
-		GpuConsts c = {};
-		c.rect[2] = static_cast<float>(fw);
-		c.rect[3] = static_cast<float>(fh);
-		c.target[0] = static_cast<float>(fw);
-		c.target[1] = static_cast<float>(fh);
-		c.mode = gMode;
-		c.hover = gPanelAside ? 1 : 0;
-		if (gMenuMaskCount && gMenuMask.size() == n) {
-			UploadChanged(menuMask, gMenuMask.data(), maskCopy, fw, fh);
-			c.menus |= 1;
-		}
-		if (gMenuBakedCount && gMenuBaked.size() == n) {
-			UploadChanged(menuBaked, gMenuBaked.data(), bakedCopy, fw, fh);
-			c.menus |= 2;
-		}
-		int vx0, vy0, vx1, vy1, px, py, pw, ph;
-		ViewportRect(fw, fh, vx0, vy0, vx1, vy1);
-		PanelRect(fw, fh, px, py, pw, ph);
-		const int vp[4] = {vx0, vy0, vx1, vy1}, pn[4] = {px, py, px + pw, py + ph};
-		memcpy(c.viewport, vp, sizeof(vp));
-		memcpy(c.panel, pn, sizeof(pn));
-		if (gFlyout.right > gFlyout.left) {
-			const int fl[4] = {static_cast<int>(gFlyout.left), static_cast<int>(gFlyout.top), static_cast<int>(gFlyout.right),
-				static_cast<int>(gFlyout.bottom)};
-			memcpy(c.flyout, fl, sizeof(fl));
-		}
-		c.gizmoX = vx1 - static_cast<int>(std::min(vx1 - vx0, vy1 - vy0) * 0.3);
-		c.gizmoBottom = gGizmoBottom;
-		c.blendM = gModelOpacity < 100 ? (100 - gModelOpacity) / 100.0f : 0;
-		c.back = (gBackGrey & 255) / 255.0f;
-		for (const RECT& r : gMenuBoxes) {
-			if (c.boxCount == 16)
-				break;
-			const int b[4] = {static_cast<int>(r.left), static_cast<int>(r.top), static_cast<int>(r.right), static_cast<int>(r.bottom)};
-			memcpy(c.boxes[c.boxCount++], b, sizeof(b));
-		}
-		const int sx = static_cast<int>(st.screenX), sy = static_cast<int>(st.screenY);
-		for (const RECT& r : gUiRects) {
-			if (c.uiCount == 16)
-				break;
-			const int u[4] = {static_cast<int>(r.left) - sx, static_cast<int>(r.top) - sy, static_cast<int>(r.right) - sx, static_cast<int>(r.bottom) - sy};
-			memcpy(c.ui[c.uiCount++], u, sizeof(u));
-		}
-		SetConsts(c);
-		D3D11_VIEWPORT viewport = {0, 0, static_cast<float>(fw), static_cast<float>(fh), 0, 1};
-		const D3D11_RECT all = {0, 0, fw, fh};
-		ctx->OMSetRenderTargets(1, &backRtv, nullptr);
-		ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
-		ctx->RSSetViewports(1, &viewport);
-		ctx->RSSetState(raster);
-		ctx->RSSetScissorRects(1, &all);
-		ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-		ctx->IASetInputLayout(nullptr);
-		ctx->VSSetShader(vs, nullptr, 0);
-		ctx->VSSetConstantBuffers(0, 1, &cb);
-		ctx->PSSetConstantBuffers(0, 1, &cb);
-		ctx->PSSetShader(psCompose, nullptr, 0);
-		ID3D11ShaderResourceView* srvs[5] = {cap.srv, ref.srv, key.srv, menuMask.srv, menuBaked.srv};
-		ctx->PSSetShaderResources(0, 5, srvs);
-		ctx->Draw(4, 0);
-		ID3D11ShaderResourceView* none[5] = {};
-		ctx->PSSetShaderResources(0, 5, none);
-		DrawOps(backRtv, fw, fh, on);
-		if (snapWanted) {
-			Snapshot();
-			snapWanted = false;
-			snapDone = true;
-		}
-		Show(st, fw, fh);
-	}
-
-	// Shows a test square and reads the screen back: the window must show
-	// what it draws, and clicks must go through it to ZBrush.
-	bool SelfTest(HWND zbrush)
-	{
-		RECT zr;
-		if (!zbrush || !GetWindowRect(zbrush, &zr))
-			return Fail("no ZBrush window for the self-test");
-		const int s = 16;
-		OverlayState st;
-		st.screenX = (zr.left + zr.right) / 2 - s / 2;
-		st.screenY = (zr.top + zr.bottom) / 2 - s / 2;
-		Buffer32 b;
-		if (!b.Resize(s, s))
-			return Fail("self-test buffer");
-		const uint32_t test = 0xFF13E78Cu;
-		for (int i = 0; i < s * s; ++i)
-			reinterpret_cast<uint32_t*>(b.bits)[i] = test;
-		if (!PresentBuffer(st, b))
-			return Fail("swap chain not created");
-		DwmFlush();
-		Sleep(50);
-		DwmFlush();
-		HDC screen = GetDC(nullptr);
-		const COLORREF seen = GetPixel(screen, static_cast<int>(st.screenX) + s / 2, static_cast<int>(st.screenY) + s / 2);
-		ReleaseDC(nullptr, screen);
-		const POINT mid = {static_cast<LONG>(st.screenX) + s / 2, static_cast<LONG>(st.screenY) + s / 2};
-		const HWND hit = WindowFromPoint(mid);
-		memset(b.bits, 0, static_cast<size_t>(s) * s * 4);
-		PresentBuffer(st, b);
-		ShowWindow(wnd, SW_HIDE);
-		const bool shows = abs(static_cast<int>(GetRValue(seen)) - 0x13) <= 3 && abs(static_cast<int>(GetGValue(seen)) - 0xE7) <= 3 &&
-			abs(static_cast<int>(GetBValue(seen)) - 0x8C) <= 3;
-		if (!shows) {
-			char line[96];
-			snprintf(line, sizeof(line), "self-test: the window did not show its frame (saw %06lX)", static_cast<unsigned long>(seen));
-			return Fail(line);
-		}
-		if (hit == wnd)
-			return Fail("self-test: clicks did not go through the window");
-		return true;
-	}
-};
-
-static GpuOverlay gGpu;
-
-static bool GpuComposes()
-{
-	return gGpu.ready && gKeyState == 1;
-}
-
-static void GpuCompose(const OverlayState& st, const std::vector<DrawOp>& on)
-{
-	gGpu.Compose(st, on);
-}
-
-static bool GpuDrawRef(int w, int h, const std::vector<DrawOp>& ops)
-{
-	return GpuComposes() && gGpu.DrawRef(w, h, ops);
-}
-
-static bool GpuPresentBuffer(const OverlayState& st, Buffer32& buf)
-{
-	return gGpu.ready && gGpu.PresentBuffer(st, buf);
-}
-
-// A left drag that starts on the model is sculpting, not navigation. Decided
-// from the last capture, on the overlay thread that owns it.
-static void ClassifyGesture()
-{
-	EnterCriticalSection(&gOverlayLock);
-	Gesture& g = gGesture;
-	if (g.classify) {
-		g.classify = false;
-		const int x = static_cast<int>(g.down.x - gOverlay.screenX), y = static_cast<int>(g.down.y - gOverlay.screenY);
-		if (x >= 0 && y >= 0 && x < gKeyW && y < gKeyH && gKeyShare[static_cast<size_t>(y) * gKeyW + x] < kModelBelow) {
-			// Undo anything predicted before the drag was classified.
-			g.mode = kDragIgnore;
-			g.done = false;
-			gOverlay.ratio = g.ratio0;
-			gOverlay.px = g.px0;
-			gOverlay.py = g.py0;
-		}
-	}
-	LeaveCriticalSection(&gOverlayLock);
-}
-
-// Reading ZBrush's camera from its memory. The DLL runs inside ZBrush, so
-// once it knows where ZBrush keeps the model's scale and position it can
-// read them every frame, exactly, during drags. To find them: the first
-// report of exact values from Live (RSOverlaySet) scans ZBrush's writable
-// memory for floats and doubles equal to each value; each later report with
-// changed values keeps only the locations that changed to match. When few
-// are left for all three values, they are read every frame. Nothing is
-// written. If the locations stop matching a report, the search starts over.
-
-struct MemCand {
-	uintptr_t addr;
-	bool isDouble;
-	double last;      // value when last read
-	DWORD changedAt;  // when it last changed
-};
-
-struct MemTrack {
-	std::vector<MemCand> cands;
-	double target = 0;
-	int narrowings = 0;   // reports with a changed value that it survived
-	bool tooMany = false;
-};
-
-static MemTrack gMemScale, gMemX, gMemY;
-static bool gMemScanned = false;
 static double gAnchorScale = 0;  // TransformGet scale at ratio 1
-// For a second after each report, a location whose value changes while no
-// mouse button is down is not ZBrush's camera (a temporary or stack copy).
-static DWORD gMemWatchUntil = 0;
-static int gMemDisagree = 0;
+// ZBrush's rotation is changing (NativeFollow): what the model's position
+// changes by then goes into the offset, and the image keeps its size.
+static bool gTurning = false;
 
-
-static bool MemRead(const MemCand& c, double& v)
+static bool Turning()
 {
-	SIZE_T got = 0;
-	if (c.isDouble) {
-		double d;
-		if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(c.addr), &d, 8, &got) || got != 8)
-			return false;
-		v = d;
-	} else {
-		float f;
-		if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(c.addr), &f, 4, &got) || got != 4)
-			return false;
-		v = f;
-	}
-	return v == v;  // not NaN
+	return gTurning;
 }
-
-// The script passes values rounded to two or three decimals.
-static bool MemMatch(double v, double target)
-{
-	return fabs(v - target) <= 0.0051 + fabs(target) * 1e-5;
-}
-
-// Last scan: MB scanned, x matches, x-y pairs, scales near pairs, ms.
-static double gScanStats[5] = {0, 0, 0, 0, 0};
-
-static int ScanWorkers()
-{
-	static const int n = std::max(1, std::min(32, static_cast<int>(std::thread::hardware_concurrency())));
-	return n;
-}
-
-// Runs fn(worker, at, bytes, starts, got) over every 4 MB piece of the
-// committed memory keep(region) accepts, on every core: the scans for the
-// camera and the depth images read 3-4 GB, 1.4-11 s on one core (build 182).
-// A piece is read `overlap` bytes past its end (within its region) so a value
-// across the boundary is whole; fn takes the values starting before `starts`,
-// so none is seen twice. The scan's own buffers are left out. Returns the
-// bytes scanned.
-template <typename Keep, typename Fn>
-static size_t ScanMemory(size_t overlap, const Keep& keep, const Fn& fn)
-{
-	const size_t piece = 1 << 22;
-	const int workers = ScanWorkers();
-	std::vector<std::vector<unsigned char>> bufs(workers, std::vector<unsigned char>(piece + overlap));
-	std::vector<std::pair<uintptr_t, size_t>> pieces;
-	MEMORY_BASIC_INFORMATION mbi;
-	for (uintptr_t addr = 0; VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof mbi) == sizeof mbi;) {
-		const uintptr_t base = reinterpret_cast<uintptr_t>(mbi.BaseAddress), next = base + mbi.RegionSize;
-		if (mbi.State == MEM_COMMIT && !(mbi.Protect & PAGE_GUARD) && keep(mbi))
-			for (uintptr_t at = base; at < next; at += piece) {
-				const size_t len = std::min<size_t>(piece + overlap, next - at);
-				bool own = false;
-				for (const auto& b : bufs) {
-					const uintptr_t lo = reinterpret_cast<uintptr_t>(b.data());
-					own = own || (at < lo + b.size() && lo < at + len);
-				}
-				if (!own)
-					pieces.push_back({at, len});
-			}
-		if (next <= addr)
-			break;
-		addr = next;
-	}
-	std::atomic<size_t> nextPiece{0}, scanned{0};
-	concurrency::parallel_for(0, workers, [&](int w) {
-		unsigned char* buf = bufs[w].data();
-		for (size_t k; (k = nextPiece++) < pieces.size();) {
-			SIZE_T got = 0;
-			if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(pieces[k].first), buf, pieces[k].second, &got))
-				continue;
-			const size_t starts = std::min<size_t>(piece, got);
-			scanned += starts;
-			fn(w, pieces[k].first, buf, starts, static_cast<size_t>(got));
-		}
-	});
-	return scanned;
-}
-
-// Where ZBrush's camera can be: its writable memory, not this DLL's own
-// copies of the values, nor the calling thread's stack (it holds the values
-// being reported right now) or JRef's threads'.
-static bool CameraRegion(const MEMORY_BASIC_INFORMATION& m)
-{
-	static HMODULE self = nullptr;
-	if (!self)
-		GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-			reinterpret_cast<LPCWSTR>(&CameraRegion), &self);
-	const NT_TIB* tib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
-	const uintptr_t stackLow = reinterpret_cast<uintptr_t>(tib->StackLimit) & ~static_cast<uintptr_t>(0xfffff);
-	const uintptr_t stackHigh = reinterpret_cast<uintptr_t>(tib->StackBase);
-	const uintptr_t base = reinterpret_cast<uintptr_t>(m.BaseAddress), next = base + m.RegionSize;
-	const DWORD prot = m.Protect & 0xff;
-	return (prot == PAGE_READWRITE || prot == PAGE_WRITECOPY || prot == PAGE_EXECUTE_READWRITE) &&
-		(m.Type == MEM_PRIVATE || m.Type == MEM_IMAGE) && m.AllocationBase != self &&
-		!(stackLow < next && base < stackHigh) && !OwnThreadStack(base, next);
-}
-
-// Scans for x with y right after it (as float or double pairs), then for the
-// scale within 1 KB of each pair. Scanning for the scale on its own finds too
-// many matches when it is a common number such as 1.
-// One search, in parts, so the rotation's can share its pass over memory
-// (CameraScan): set up, each piece of memory, then the results.
-struct MemScanJob {
-	static const size_t kMaxPairs = 200000;
-	double sx, px, py;
-	int workers;
-	std::vector<std::vector<MemCand>> xs, ys;
-	std::vector<size_t> rawXs, rawYs;
-	// MemMatch's ranges, for the quick test sixteen bytes at a time.
-	__m128d dxLo, dxHi, dyLo, dyHi;
-	__m128 fxLo, fxHi, fyLo, fyHi;
-	MemScanJob(double sx_, double px_, double py_);
-	void Piece(int w, uintptr_t at, const unsigned char* buf, size_t starts, size_t got);
-	void Finish(size_t scanned, DWORD t0);
-};
-
-MemScanJob::MemScanJob(double sx_, double px_, double py_) : sx(sx_), px(px_), py(py_), workers(ScanWorkers()),
-	xs(workers), ys(workers), rawXs(workers), rawYs(workers)
-{
-	MemTrack* tracks[3] = {&gMemScale, &gMemX, &gMemY};
-	const double targets[3] = {sx, px, py};
-	for (int t = 0; t < 3; ++t) {
-		tracks[t]->cands.clear();
-		tracks[t]->target = targets[t];
-		tracks[t]->narrowings = 0;
-		tracks[t]->tooMany = false;
-	}
-	const double xTol = 0.0051 + fabs(px) * 1e-5, yTol = 0.0051 + fabs(py) * 1e-5;
-	dxLo = _mm_set1_pd(px - xTol);
-	dxHi = _mm_set1_pd(px + xTol);
-	dyLo = _mm_set1_pd(py - yTol);
-	dyHi = _mm_set1_pd(py + yTol);
-	fxLo = _mm_set1_ps(nextafterf(static_cast<float>(px - xTol), -INFINITY));
-	fxHi = _mm_set1_ps(nextafterf(static_cast<float>(px + xTol), INFINITY));
-	fyLo = _mm_set1_ps(nextafterf(static_cast<float>(py - yTol), -INFINITY));
-	fyHi = _mm_set1_ps(nextafterf(static_cast<float>(py + yTol), INFINITY));
-}
-
-void MemScanJob::Piece(int w, uintptr_t at, const unsigned char* buf, size_t starts, size_t got)
-{
-	{
-		std::vector<MemCand>& wx = xs[w];
-		std::vector<MemCand>& wy = ys[w];
-		size_t rawX = 0, rawY = 0;
-		for (size_t blk = 0; blk < starts; blk += 16) {
-			// Sixteen bytes at a time first, as four floats and two doubles
-			// against x's and y's ranges (widened a step, so nothing that
-			// matches is skipped): nearly all of memory is neither.
-			if (blk + 16 <= got) {
-				const __m128 f4 = _mm_loadu_ps(reinterpret_cast<const float*>(buf + blk));
-				const __m128d d2 = _mm_loadu_pd(reinterpret_cast<const double*>(buf + blk));
-				const __m128 inF = _mm_or_ps(_mm_and_ps(_mm_cmpge_ps(f4, fxLo), _mm_cmple_ps(f4, fxHi)),
-					_mm_and_ps(_mm_cmpge_ps(f4, fyLo), _mm_cmple_ps(f4, fyHi)));
-				const __m128d inD = _mm_or_pd(_mm_and_pd(_mm_cmpge_pd(d2, dxLo), _mm_cmple_pd(d2, dxHi)),
-					_mm_and_pd(_mm_cmpge_pd(d2, dyLo), _mm_cmple_pd(d2, dyHi)));
-				if (!_mm_movemask_ps(inF) && !_mm_movemask_pd(inD))
-					continue;
-			}
-			for (size_t i = blk; i < blk + 16 && i < starts && i + 8 <= got; i += 4) {
-				float f, g;
-				memcpy(&f, &buf[i], 4);
-				memcpy(&g, &buf[i + 4], 4);
-				if (MemMatch(f, px)) {
-					++rawX;
-					if (MemMatch(g, py) && wx.size() < kMaxPairs) {
-						wx.push_back({at + i, false, f, 0});
-						wy.push_back({at + i + 4, false, g, 0});
-					}
-				}
-				if (MemMatch(f, py))
-					++rawY;
-				if (i % 8 == 0 && i + 16 <= got) {
-					double d, e;
-					memcpy(&d, &buf[i], 8);
-					memcpy(&e, &buf[i + 8], 8);
-					if (MemMatch(d, px)) {
-						++rawX;
-						if (MemMatch(e, py) && wx.size() < kMaxPairs) {
-							wx.push_back({at + i, true, d, 0});
-							wy.push_back({at + i + 8, true, e, 0});
-						}
-					}
-					if (MemMatch(d, py))
-						++rawY;
-				}
-			}
-		}
-		rawXs[w] += rawX;
-		rawYs[w] += rawY;
-	}
-}
-
-void MemScanJob::Finish(size_t scanned, DWORD t0)
-{
-	size_t rawX = 0, rawY = 0;
-	for (int w = 0; w < workers; ++w) {
-		rawX += rawXs[w];
-		rawY += rawYs[w];
-		for (size_t k = 0; k < xs[w].size() && gMemX.cands.size() < kMaxPairs; ++k) {
-			gMemX.cands.push_back(xs[w][k]);
-			gMemY.cands.push_back(ys[w][k]);
-		}
-	}
-	// In address order, as one pass over memory found them.
-	for (MemTrack* tr : {&gMemX, &gMemY})
-		std::sort(tr->cands.begin(), tr->cands.end(), [](const MemCand& a, const MemCand& b) { return a.addr < b.addr; });
-	// The scale near each pair, of the same type.
-	std::vector<unsigned char> win(2048 + 16);
-	for (const MemCand& x : gMemX.cands) {
-		const uintptr_t lo = x.addr > 1024 ? x.addr - 1024 : 0;
-		SIZE_T got = 0;
-		if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(lo), win.data(), win.size(), &got))
-			continue;
-		const size_t step = x.isDouble ? 8 : 4;
-		for (size_t i = (x.addr - lo) % step; i + step <= got; i += step) {
-			double v;
-			if (x.isDouble) {
-				memcpy(&v, &win[i], 8);
-			} else {
-				float f;
-				memcpy(&f, &win[i], 4);
-				v = f;
-			}
-			if (MemMatch(v, sx) && lo + i != x.addr) {
-				gMemScale.cands.push_back({lo + i, x.isDouble, v, 0});
-				if (gMemScale.cands.size() > kMaxPairs * 4)
-					break;
-			}
-		}
-	}
-	// One scale location can be near several pairs.
-	std::sort(gMemScale.cands.begin(), gMemScale.cands.end(),
-		[](const MemCand& a, const MemCand& b) { return a.addr < b.addr || (a.addr == b.addr && a.isDouble < b.isDouble); });
-	gMemScale.cands.erase(std::unique(gMemScale.cands.begin(), gMemScale.cands.end(),
-		[](const MemCand& a, const MemCand& b) { return a.addr == b.addr && a.isDouble == b.isDouble; }), gMemScale.cands.end());
-	gMemScanned = true;
-	gScanStats[0] = static_cast<double>(scanned >> 20);
-	gScanStats[1] = static_cast<double>(rawX);
-	gScanStats[2] = static_cast<double>(gMemX.cands.size());
-	gScanStats[3] = static_cast<double>(gMemScale.cands.size());
-	gScanStats[4] = static_cast<double>(GetTickCount() - t0);
-	if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-		fprintf(f, "%lu scan for scale %.4f x %.4f y %.4f: %zu MB in %lu ms, x matches %zu, y matches %zu, pairs %zu, scales near %zu\n",
-			GetTickCount(), sx, px, py, scanned >> 20, GetTickCount() - t0, rawX, rawY, gMemX.cands.size(), gMemScale.cands.size());
-		fclose(f);
-	}
-}
-
-static void MemScan(double sx, double px, double py)
-{
-	const DWORD t0 = GetTickCount();
-	MemScanJob job(sx, px, py);
-	const size_t scanned = ScanMemory(16, CameraRegion, [&](int w, uintptr_t at, const unsigned char* buf, size_t starts, size_t got) {
-		job.Piece(w, at, buf, starts, got);
-	});
-	job.Finish(scanned, t0);
-}
-
-// Keeps the candidates that now hold target. Returns false if none are left.
-static bool MemNarrow(MemTrack& tr, double target)
-{
-	const bool changed = !MemMatch(tr.target, target);
-	std::vector<MemCand> keep;
-	for (const MemCand& c : tr.cands) {
-		double v;
-		if (MemRead(c, v) && MemMatch(v, target)) {
-			keep.push_back(c);
-			keep.back().last = v;
-		}
-	}
-	tr.cands.swap(keep);
-	if (changed && !tr.cands.empty())
-		++tr.narrowings;
-	tr.target = target;
-	return !tr.cands.empty() && !tr.tooMany;
-}
-
-static bool MemTrackReady(const MemTrack& tr)
-{
-	return tr.narrowings >= 2 && !tr.cands.empty() && tr.cands.size() <= 64;
-}
-
-// Reads one value. Of several candidates the one that changed most recently
-// is the live one (others are copies made at other times, such as the
-// script's own variables).
-static bool MemValue(MemTrack& tr, double& out)
-{
-	const DWORD now = GetTickCount();
-	const MemCand* best = nullptr;
-	for (MemCand& c : tr.cands) {
-		double v;
-		if (!MemRead(c, v))
-			continue;
-		if (v != c.last) {
-			c.last = v;
-			c.changedAt = now;
-		}
-		if (!best || static_cast<int>(c.changedAt - best->changedAt) > 0)
-			best = &c;
-	}
-	if (best)
-		out = best->last;
-	return best != nullptr;
-}
-
-static void MemWeedOut(MemTrack& tr)
-{
-	std::vector<MemCand> keep;
-	for (const MemCand& c : tr.cands) {
-		double v;
-		if (MemRead(c, v) && MemMatch(v, tr.target))
-			keep.push_back(c);
-	}
-	if (!keep.empty())
-		tr.cands.swap(keep);
-}
-
-// ZBrush keeps a view's values together: y right after x, the scale close
-// by. Locations that fit that pattern are the real ones; stray copies (freed
-// memory, temporaries) almost never do.
-struct MemTriplet {
-	MemCand s, x, y;
-	DWORD changedAt;
-	int dragFrames;  // frames in which it changed while the mouse was dragging
-	int posFrames;   // ... of which its position changed
-	// Frames of a rotation drag in which its position changed at the same
-	// scale. Rotating never changes ZBrush's position (nav_log: rotation
-	// drags end at the x, y they started at), so such a copy is something
-	// else that happens to equal it in the front view.
-	int rotFrames;
-	// Frames of a zoom drag in which its scale changed. Some copies move
-	// with the drag but keep the scale until the button is let go (build
-	// 193, triplet 9: x and y followed a zoom, scale 40.83 until release,
-	// 117.44 after), and the cells went to the forehead mid-zoom.
-	int scaleFrames;
-};
-static int gTripletInUse = -1;
-static std::vector<MemTriplet> gTriplets;
-
-static void BuildTriplets()
-{
-	gTriplets.clear();
-	gTripletInUse = -1;
-	for (const MemCand& x : gMemX.cands)
-		for (const MemCand& y : gMemY.cands) {
-			if (y.isDouble != x.isDouble || y.addr != x.addr + (x.isDouble ? 8 : 4))
-				continue;
-			for (const MemCand& sc : gMemScale.cands)
-				if (sc.isDouble == x.isDouble && (sc.addr > x.addr ? sc.addr - x.addr : x.addr - sc.addr) <= 1024)
-					gTriplets.push_back({sc, x, y, 0, 0, 0, 0, 0});
-		}
-}
-
-static bool Turning();
-
-// Reads the live triplet: of the copies that stay put while rotating, the
-// one that has changed in the most frames of pan and zoom drags (copies that
-// only update now and then never win), the most recently changed one until a
-// drag has shown which. Only pans and zooms count: a rotation changes other
-// values, which must not win the next pan. Switches and sudden jumps are
-// logged. mode: the drag's DragMode, or -1 when the mouse is not dragging.
-static bool TripletValues(double& sx, double& px, double& py, int mode)
-{
-	// Modifier events may be missed. With a steady validated rotation, live
-	// scale changes are zoom evidence even when the hook called it a turn.
-	const bool observedNavigation = gGesture.active && !Turning() && mode == kDragNone;
-	const bool dragging = mode == kDragMove || mode == kDragScale || observedNavigation;
-	const DWORD now = GetTickCount();
-	int best = -1;
-	for (size_t i = 0; i < gTriplets.size(); ++i) {
-		MemTriplet& t = gTriplets[i];
-		double a, b, c;
-		if (!MemRead(t.s, a) || !MemRead(t.x, b) || !MemRead(t.y, c))
-			continue;
-		// ZBrush borrows this memory to draw the navigation head: whole-number
-		// scale and position (scale 64). Such a read is skipped.
-		if (a == floor(a) && b == floor(b) && c == floor(c))
-			continue;
-		if (a != t.s.last || b != t.x.last || c != t.y.last) {
-			if (mode == kDragNone && a == t.s.last && (b != t.x.last || c != t.y.last) && t.rotFrames++ == 0) {
-				if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-					fprintf(f, "%lu triplet %zu moves when rotating: not the camera (x %.3f y %.3f, was %.3f %.3f)\n",
-						now, i, b, c, t.x.last, t.y.last);
-					fclose(f);
-				}
-			}
-			if (dragging) {
-				++t.dragFrames;
-				if (b != t.x.last || c != t.y.last)
-					++t.posFrames;
-				if ((mode == kDragScale || observedNavigation) && a != t.s.last)
-					++t.scaleFrames;
-			}
-			t.s.last = a;
-			t.x.last = b;
-			t.y.last = c;
-			t.changedAt = now;
-		}
-		if (best < 0) {
-			best = static_cast<int>(i);
-			continue;
-		}
-		// Prefer the copy whose position follows drags (some copies only
-		// ever update the scale, or only after the button is let go), then
-		// the busiest, then the latest. Moving while rotating does not count
-		// against a copy: ZBrush's live position does move when it turns
-		// about the model (nav_log: x 560.958 to 565.552 in a turn's first
-		// frame), and passing over those copies picked one that only updated
-		// after each drag, so pans lagged a drag behind. MemFollow keeps a
-		// rotation's position change out of the image anyway.
-		// A copy whose scale follows zooms counts well ahead of one whose
-		// position alone does (see scaleFrames).
-		const MemTriplet& o = gTriplets[best];
-		const int ts = t.posFrames + 4 * t.scaleFrames, os = o.posFrames + 4 * o.scaleFrames;
-		if (ts != os ? ts > os :
-				t.dragFrames != o.dragFrames ? t.dragFrames > o.dragFrames : static_cast<int>(t.changedAt - o.changedAt) > 0)
-			best = static_cast<int>(i);
-	}
-	// Stay with the copy in use unless another is clearly busier: near-equal
-	// copies (a pixel or two apart) would otherwise make the image jitter.
-	// Never with one whose scale has stayed put through zooms that another's
-	// followed.
-	if (best >= 0 && gTripletInUse >= 0 && gTripletInUse < static_cast<int>(gTriplets.size()) && best != gTripletInUse) {
-		const MemTriplet& cur = gTriplets[gTripletInUse];
-		const MemTriplet& cand = gTriplets[best];
-		double a, b, c;
-		const bool curReadable = MemRead(cur.s, a) && MemRead(cur.x, b) && MemRead(cur.y, c);
-		const int curScore = cur.posFrames + 4 * cur.scaleFrames, candScore = cand.posFrames + 4 * cand.scaleFrames;
-		const bool staleScale = cand.scaleFrames >= 3 && cur.scaleFrames * 4 < cand.scaleFrames;
-		if (curReadable && !staleScale && candScore <= curScore * 3 / 2 + 10 && !(cur.dragFrames == 0 && cand.dragFrames > 0))
-			best = gTripletInUse;
-	}
-	if (best < 0)
-		return false;
-	const MemTriplet& t = gTriplets[best];
-	// A jump: well beyond the last step taken (40 document pixels more than
-	// twice it), so a pan already moving fast is not one. 200 pixels from any
-	// step missed a read 170 pixels off between two alike, the camera still
-	// before it (build 173: y -85, -28, -79, the cell 82 px and back).
-	static double stepX = 0, stepY = 0;
-	const bool jump = sx > 0 && (fabs(t.s.last / sx - 1) > 0.3 || fabs(t.x.last - px) > 40 + 2 * fabs(stepX) || fabs(t.y.last - py) > 40 + 2 * fabs(stepY));
-	// ZBrush briefly reuses the view's memory, for example to draw the
-	// navigation head. A big jump is only taken once the next read carries
-	// on from it (close to it, not equal: a fast zoom or pan keeps changing,
-	// and waiting for equal reads held the image still until the drag
-	// stopped). Not while turning: with Persp on ZBrush's pan and zoom move
-	// 300-600 pixels a frame as it turns, and holding them back paired the
-	// turned rotation with the pan and zoom from before (build 219: the
-	// cells flicked half a window off and back every 150-400 ms of a turn).
-	static int pending = 0;
-	static double pendS = 0, pendX = 0, pendY = 0;
-	if (jump && !Turning()) {
-		const bool follows = pending > 0 && fabs(t.s.last / pendS - 1) < 0.3 && fabs(t.x.last - pendX) < 200 && fabs(t.y.last - pendY) < 200;
-		pending = follows ? pending + 1 : 1;
-		pendS = t.s.last;
-		pendX = t.x.last;
-		pendY = t.y.last;
-		if (pending < 2)
-			return true;  // keep the values passed in
-	}
-	pending = 0;
-	if (best != gTripletInUse || jump) {
-		if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-			fprintf(f, "%lu read triplet %d of %zu (drag frames %d, scale followed zooms %d)%s: scale %.4f x %.3f y %.3f, was %.4f %.3f %.3f\n",
-				now, best, gTriplets.size(), t.dragFrames, t.scaleFrames, jump ? " JUMP" : "", t.s.last, t.x.last, t.y.last, sx, px, py);
-			fclose(f);
-		}
-		gTripletInUse = best;
-	}
-	stepX = t.x.last - px;
-	stepY = t.y.last - py;
-	sx = t.s.last;
-	px = t.x.last;
-	py = t.y.last;
-	return true;
-}
-
-// Feeds a report of exact values to the search. Caller holds the lock.
-static void MemReport(double sx, double px, double py)
-{
-	if (sx <= 0)
-		return;
-	if (gMemLocked) {
-		// ZBrush can report old values for a while after a drag; while the
-		// live locations disagree with a report, it is not used to narrow
-		// them, unless that keeps happening.
-		double ms = sx, mx = px, my = py;
-		const bool agree = MemValue(gMemScale, ms) && MemValue(gMemX, mx) && MemValue(gMemY, my) &&
-			MemMatch(ms, sx) && MemMatch(mx, px) && MemMatch(my, py);
-		if (!agree && ++gMemDisagree < 4)
-			return;
-	}
-	gMemDisagree = 0;
-	if (!gMemScanned) {
-		MemScan(sx, px, py);
-	} else {
-		const bool ok = MemNarrow(gMemScale, sx) & MemNarrow(gMemX, px) & MemNarrow(gMemY, py);
-		if (!ok)
-			MemScan(sx, px, py);  // lost them (or too many): start over
-	}
-	gMemLocked = MemTrackReady(gMemScale) && MemTrackReady(gMemX) && MemTrackReady(gMemY);
-	if (gMemLocked)
-		BuildTriplets();
-	gMemWatchUntil = GetTickCount() + 1000;
-	if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-		fprintf(f, "%lu memory %d candidates %zu %zu %zu narrowed %d %d %d locked %d\n", GetTickCount(),
-			gMemScanned, gMemScale.cands.size(), gMemX.cands.size(), gMemY.cands.size(),
-			gMemScale.narrowings, gMemX.narrowings, gMemY.narrowings, gMemLocked);
-		fclose(f);
-	}
-}
-
-// Each frame while locked: the layout from ZBrush's own values. A rotation
-// drag must not move the reference, so whatever the model's position changes
-// by during frames of a rotation goes into the offset (the image stays put).
-// Nor may it, or a pan, scale it: in perspective ZBrush's scale changes as
-// the model turns or moves (nav_log, build 190: 0.91 to 0.60 in one turn,
-// 2.48 to 2.52 in a pan), so the image keeps its size through those frames
-// (OverlayState::fix) and pans move it as they are, flat. Zooms scale it
-// from there; snapping to a view puts it back on ZBrush's scale.
-// ZBrush's rotation is read from memory, and is changing (RotFollow).
-static bool gTurnKnown = false, gTurning = false;
 
 // The image's size held through a turn or pan (hold), against ZBrush's
 // zoom moving r: within 5% of the zoom the hold began at, the size stays
@@ -5586,71 +1357,6 @@ static void HoldScale(ScaleHold& h, bool hold, double rOld, double r, double& fi
 	fix = fabs(r / h.r0 - 1) < 0.05 ? std::max(0.01, std::min(100.0, h.fix0 * h.r0 / r)) : h.fix0;
 }
 
-// Turning: the rotation read from memory is changing, or without it, a drag
-// that is neither a pan nor a zoom. Never in a pan or a zoom: ZBrush does not
-// turn then, whatever a copy of the rotation reads, and a pan taken for a
-// turn goes into the offset (the image stops following the model).
-static bool Turning()
-{
-	if (gGesture.active && (gGesture.mode == kDragMove || gGesture.mode == kDragScale))
-		return false;
-	return gTurnKnown ? gTurning : gGesture.active && gGesture.mode == kDragNone;
-}
-
-static void MemFollow()
-{
-	if (!gMemLocked || gAnchorScale <= 0)
-		return;
-	EnterCriticalSection(&gOverlayLock);
-	if (!gGesture.active && static_cast<int>(gMemWatchUntil - GetTickCount()) > 0) {
-		const size_t before = gMemScale.cands.size() + gMemX.cands.size() + gMemY.cands.size();
-		MemWeedOut(gMemScale);
-		MemWeedOut(gMemX);
-		MemWeedOut(gMemY);
-		if (gMemScale.cands.size() + gMemX.cands.size() + gMemY.cands.size() != before)
-			BuildTriplets();
-	}
-	const bool rotating = Turning();
-	OverlayState& st = gOverlay;
-	double sx = st.ratio * gAnchorScale, px = st.px, py = st.py;
-	const bool read = !gTriplets.empty() ? TripletValues(sx, px, py, gGesture.active ? gGesture.mode : -1) :
-		MemValue(gMemScale, sx) && MemValue(gMemX, px) && MemValue(gMemY, py);
-	// A zoom whose scale has not moved while its position has: the copy's
-	// scale is not live (see MemTriplet::scaleFrames). The layout holds until
-	// it moves or the drag ends, rather than pair the new position with the
-	// old scale (the cells went to the forehead mid-zoom, build 193).
-	static bool zooming = false;
-	static double zoomScale = 0;
-	static bool zoomScaleMoved = false;
-	if (gGesture.active && gGesture.mode == kDragNone && !rotating && read && st.ratio > 0 &&
-		fabs(sx / (st.ratio * gAnchorScale) - 1) > 1e-4)
-		gGesture.observedZoom = true;
-	const bool zoomNow = gGesture.active && (gGesture.mode == kDragScale ||
-		(gGesture.mode == kDragNone && gGesture.observedZoom && !rotating));
-	const bool panning = gGesture.active && gGesture.mode == kDragMove && !zoomNow;
-	if (zoomNow && !zooming) {
-		zoomScale = st.ratio * gAnchorScale;
-		zoomScaleMoved = false;
-	}
-	zooming = zoomNow;
-	if (zooming && read && sx != zoomScale)
-		zoomScaleMoved = true;
-	// Once the scale has followed this zoom it is live. Returning exactly to
-	// the starting scale is not a stale read (zoom in, then back out).
-	const bool stale = zooming && !zoomScaleMoved && read && sx == zoomScale && (px != st.px || py != st.py);
-	if (read && !stale && sx > 0 && sx < 1e7 && fabs(px) < 1e6 && fabs(py) < 1e6) {
-		const double r = sx / gAnchorScale;
-		HoldScale(gImageScaleHold, rotating || panning, st.ratio, r, st.fix);
-		if (rotating) {
-			st.offX += (px - st.px) / (r * st.fix);
-			st.offY += (py - st.py) / (r * st.fix);
-		}
-		st.ratio = r;
-		st.px = px;
-		st.py = py;
-	}
-	LeaveCriticalSection(&gOverlayLock);
-}
 
 // ---------------------------------------------------------------------------
 // Views: a reference image per snapped view (slots 0-5, in the Image Plane
@@ -6561,145 +2267,14 @@ struct Cam {
 // zoom is the overlay's ratio (ZBrush's scale over the anchor's, 40.83 in
 // that project).
 static bool ReadOwn(uintptr_t at, void* out, size_t n);
-struct ProjRec { uintptr_t at; unsigned char last[0x1c]; DWORD changedAt; };
-static std::vector<ProjRec> gProj;
-static double gProjDocW = 0, gProjDocH = 0;
-static DWORD gProjFoundAt = 0;
 static double gTestProjD0 = 0;  // tests: Persp with this eye distance (0 flat)
 
-// ZBrush.exe is packed: its code and data are one section of 433 MB, its
-// pages execute-read-write (build 207 looked only in read-write and
-// write-copy pages, and found none). The two places the records were found
-// (ZBrush 2023) are looked at first; the whole image only when they are not
-// records, at most every 30 s, in 1 MB pieces. counts: candidates dropped by
-// each check, for the log.
-static const uintptr_t kProjKnown[2] = {0xEC476C8, 0xEC482C8};
-
-static std::string gProjNotes;  // each record with sane values, for the log
-
-static bool ProjIs(const unsigned char* b, double docW, double docH, int counts[4])
+// Persp on and the eye's distance (document pixels), from ZBrush's
+// projection record (ZbNative.h). False if it cannot be read.
+static bool ProjRead(double, double, bool& persp, double& d0)
 {
-	float c[2], d0, fov, crop;
-	uint32_t zero, flags;
-	memcpy(c, b, 8);
-	if (c[0] != static_cast<float>(docW * 0.5) || c[1] != static_cast<float>(docH * 0.5))
+	if (!zbn::Projection(persp, d0))
 		return false;
-	++counts[0];
-	memcpy(&zero, b + 8, 4);
-	memcpy(&d0, b + 12, 4);
-	memcpy(&flags, b + 16, 4);
-	memcpy(&fov, b + 20, 4);
-	memcpy(&crop, b + 24, 4);
-	if (zero || !(d0 > 10 && d0 < 1e7) || flags > 0xffff || !(fov > 0.5 && fov < 179.5) || !(crop > 0.01 && crop < 100))
-		return false;
-	++counts[1];
-	// The eye from the field of view across the width or the height, with
-	// the crop or without, or farther: past zoom 1.38 ZBrush keeps it at
-	// 0.7256 x the zoom x that (build 214 asked for it exactly, and a session
-	// started at zoom 2.35, eye 2555, found no record: Persp unknown, its
-	// frames read as flat).
-	const double t = tan(fov * kPi / 360);
-	const double wants[4] = {docW * 0.5 / t * crop, docH * 0.5 / t * crop, docW * 0.5 / t, docH * 0.5 / t};
-	bool fits = false;
-	for (double want : wants)
-		fits = fits || (d0 / want >= 0.99 && d0 / want <= 1000);
-	if (gProjNotes.size() < 600) {
-		char note[160];
-		snprintf(note, sizeof note, " [eye %.3f, switches %x, field of view %.4f, crop %.4f; width gives %.3f, height %.3f%s]", d0, flags, fov, crop, wants[0], wants[1], fits ? "" : ": not taken");
-		gProjNotes += note;
-	}
-	if (!fits)
-		return false;
-	++counts[2];
-	return true;
-}
-
-static void ProjFind(double docW, double docH)
-{
-	gProj.clear();
-	gProjDocW = docW;
-	gProjDocH = docH;
-	gProjFoundAt = GetTickCount();
-	const uintptr_t exe = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-	MODULEINFO mi = {};
-	GetModuleInformation(GetCurrentProcess(), GetModuleHandleW(nullptr), &mi, sizeof mi);
-	int counts[4] = {};
-	gProjNotes.clear();
-	auto take = [&](uintptr_t at, const unsigned char* b) {
-		ProjRec r = {at, {}, 0};
-		memcpy(r.last, b, sizeof r.last);
-		gProj.push_back(r);
-	};
-	for (uintptr_t off : kProjKnown) {
-		unsigned char b[0x1c];
-		if (off + sizeof b <= mi.SizeOfImage && ReadOwn(exe + off, b, sizeof b) && ProjIs(b, docW, docH, counts))
-			take(exe + off, b);
-	}
-	const bool known = !gProj.empty();
-	size_t scanned = 0;
-	if (!known) {
-		memset(counts, 0, sizeof counts);
-		const DWORD writable = PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-		std::vector<unsigned char> buf;
-		for (uintptr_t a = exe; a < exe + mi.SizeOfImage;) {
-			MEMORY_BASIC_INFORMATION m;
-			if (VirtualQuery(reinterpret_cast<LPCVOID>(a), &m, sizeof m) != sizeof m)
-				break;
-			const uintptr_t end = std::min<uintptr_t>(reinterpret_cast<uintptr_t>(m.BaseAddress) + m.RegionSize, exe + mi.SizeOfImage);
-			if (m.State == MEM_COMMIT && (m.Protect & writable) && !(m.Protect & (PAGE_GUARD | PAGE_NOACCESS)))
-				for (uintptr_t at = a; at < end; at += 1 << 20) {
-					// Each piece read 0x1c past its end, for a record across two.
-					const size_t n = static_cast<size_t>(std::min<uintptr_t>(end - at, (1 << 20) + 0x1c));
-					buf.resize(n);
-					if (!ReadOwn(at, buf.data(), n))
-						continue;
-					scanned += n;
-					for (size_t o = 0; o + 0x1c <= n && o < (1u << 20); o += 4)
-						if (ProjIs(&buf[o], docW, docH, counts))
-							take(at + o, &buf[o]);
-				}
-			a = end;
-		}
-	}
-	if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-		fprintf(f, "%lu projection records for %.0f x %.0f: %zu%s", GetTickCount(), docW, docH, gProj.size(), known ? " where found before" : "");
-		for (const ProjRec& r : gProj)
-			fprintf(f, " [+%llx]", static_cast<unsigned long long>(r.at - exe));
-		if (!known)
-			fprintf(f, " (%.0f MB of %.0f looked at; %d with the document's middle, %d of them with sane values, %d with the eye where the field of view puts it)",
-				scanned / 1048576.0, mi.SizeOfImage / 1048576.0, counts[0], counts[1], counts[2]);
-		fprintf(f, "%s", gProjNotes.c_str());
-		fprintf(f, "\n");
-		fclose(f);
-	}
-}
-
-// Persp on and the eye's distance (document pixels, at the reference zoom),
-// from the record that changed last. False if no record is found.
-static bool ProjRead(double docW, double docH, bool& persp, double& d0)
-{
-	if (docW != gProjDocW || docH != gProjDocH || (gProj.empty() && GetTickCount() - gProjFoundAt > 30000))
-		ProjFind(docW, docH);
-	const ProjRec* use = nullptr;
-	for (ProjRec& r : gProj) {
-		unsigned char now[sizeof r.last];
-		if (!ReadOwn(r.at, now, sizeof now))
-			continue;
-		if (memcmp(now, r.last, sizeof now)) {
-			memcpy(r.last, now, sizeof now);
-			r.changedAt = GetTickCount();
-		}
-		if (!use || static_cast<int>(r.changedAt - use->changedAt) > 0)
-			use = &r;
-	}
-	if (!use)
-		return false;
-	float f;
-	uint32_t flags;
-	memcpy(&f, use->last + 12, 4);
-	memcpy(&flags, use->last + 16, 4);
-	persp = (flags & 1) != 0;
-	d0 = f;
 	// Logged at each switch of Persp, and for the eye once it has held a
 	// second: it moves through drags and settles back (build 211: 1415 to 1524
 	// and back, 30 lines a second).
@@ -6718,15 +2293,13 @@ static bool ProjRead(double docW, double docH, bool& persp, double& d0)
 		lastPersp = persp;
 		lastD0 = d0;
 		if (FILE* fl = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-			float fov, crop;
-			memcpy(&fov, use->last + 20, 4);
-			memcpy(&crop, use->last + 24, 4);
-			fprintf(fl, "%lu projection: Persp %s, eye at %.2f (field of view %.4f, crop %.4f, switches %x)\n", GetTickCount(), persp ? "on" : "off", d0, fov, crop, flags);
+			fprintf(fl, "%lu projection: Persp %s, eye at %.2f\n", GetTickCount(), persp ? "on" : "off", d0);
 			fclose(fl);
 		}
 	}
 	return true;
 }
+
 
 // The camera's perspective at zoom r: one over the eye's distance from the
 // pivot's plane in model units (Cam::invD), 0 with Persp off: the zoom over
@@ -6738,8 +2311,6 @@ static double ProjInvD(double docW, double docH, double r)
 		return 0;
 	if (gTesting)
 		return gTestProjD0 > 0 ? r / std::max(gTestProjD0, 0.72562 * r * gTestProjD0) : 0;
-	if (gOrbitOn)
-		return r / gOrbitEye;
 	bool persp;
 	double eye;
 	return ProjRead(docW, docH, persp, eye) && persp && eye > 0 ? r / eye : 0;
@@ -6984,10 +2555,6 @@ static bool MultiviewLayout(int slot, const OverlayState& st, OverlayState& out,
 			// The point on the ray through the window's middle at that depth
 			// (in perspective the ray is not along the camera's axis).
 			CamPoint(cam, midX, midY, front, g);
-			if (!Turning()) {
-				memcpy(gFocusG, g, sizeof gFocusG);
-				gFocusOk = true;
-			}
 		}
 	}
 	{
@@ -7232,14 +2799,12 @@ static void SampleSilhouette(const OverlayState& st, double offX, double offY, V
 	// the model.
 	int vx0, vy0, vx1, vy1;
 	ViewportRect(gKeyW, gKeyH, vx0, vy0, vx1, vy1);
-	// Nor is the view gizmo in the top right corner.
-	const int gizmoX = vx1 - static_cast<int>(std::min(vx1 - vx0, vy1 - vy0) * 0.3);
-	// Nor is anything else drawn over the canvas: a cell is only the model
-	// where ZBrush's depth has the model too, and only the canvas where it
-	// is empty (build 202: a floating palette and a slider's tooltip were
-	// saved into the Front outline as model, and matching it then slid the
-	// image 14 and 33 document pixels off the model). Without a depth buffer
-	// the capture alone, as before.
+	// Nor is anything drawn over the canvas (the view gizmo, menus, popups:
+	// 128 in gKeyShare), which stays unknown; and a cell is only the model
+	// where ZBrush's depth has the model too, and only the canvas where it is
+	// empty (build 202: a floating palette and a slider's tooltip were saved
+	// into the Front outline as model, and matching it then slid the image 14
+	// and 33 document pixels off the model).
 	DepthRows depth;
 	for (int j = 0; j < g.gh; ++j) {
 		const double v = g.v0 + (j + 0.5) * g.cell;
@@ -7249,9 +2814,12 @@ static void SampleSilhouette(const OverlayState& st, double offX, double offY, V
 		for (int i = 0; i < g.gw; ++i) {
 			const double u = g.u0 + (i + 0.5) * g.cell;
 			const int xp = static_cast<int>(floor((st.px + st.ratio * (u - st.ax - offX)) * k));
-			if (xp < vx0 || xp >= vx1 || (xp >= gizmoX && yp < gGizmoBottom))
+			if (xp < vx0 || xp >= vx1)
 				continue;
-			const unsigned char seen = gKeyShare[static_cast<size_t>(yp) * gKeyW + xp] < 128 ? 2 : 1;
+			const unsigned char key = gKeyShare[static_cast<size_t>(yp) * gKeyW + xp];
+			if (key == 128 && !depthOnly)
+				continue;
+			const unsigned char seen = key < 128 ? 2 : 1;
 			const int d = k > 0 ? depth.At((xp + 0.5) / k, (yp + 0.5) / k) : -1;
 			out[static_cast<size_t>(j) * g.gw + i] = depthOnly ? (d < 0 ? 0 : d ? 2 : 1) :
 				d < 0 || d == (seen == 2) ? seen : 0;
@@ -7402,7 +2970,7 @@ static void RunViewJob(const OverlayState& st)
 	// match is judged only with most of the saved model in view.
 	const double coverage = best >= 0 ? MaskCoverage(v, cur, bx, by) : 0;
 	EnterCriticalSection(&gOverlayLock);
-	if (gMemLocked) {
+	if (gCamOk) {
 		// ZBrush's camera is read from its memory, and it puts the model where
 		// ZBrush draws it (the depth frames of a session fit it to under a
 		// unit at zooms 0.87 to 4.07, also after turning and snapping back).
@@ -7456,7 +3024,7 @@ static void ViewJobStep(const OverlayState& st)
 			FinishViewJob(st);
 		return;
 	}
-	if (gGesture.active || fabs(gModelPixels - gViewLastCount) > 0.002 * (gModelPixels + 100)) {
+	if (Dragging() || fabs(gModelPixels - gViewLastCount) > 0.002 * (gModelPixels + 100)) {
 		gViewLastCount = gModelPixels;
 		gViewSettledAt = now;
 		if (now - gViewJobAt < 5000)
@@ -7482,7 +3050,7 @@ static void ViewRefreshStep(const OverlayState& st)
 	static DWORD lastAt = 0, settledAt = 0;
 	static double lastCount = -1;
 	const DWORD now = GetTickCount();
-	if (gGesture.active || fabs(gModelPixels - lastCount) > 0.002 * (gModelPixels + 100)) {
+	if (Dragging() || fabs(gModelPixels - lastCount) > 0.002 * (gModelPixels + 100)) {
 		lastCount = gModelPixels;
 		settledAt = now;
 		return;
@@ -7496,8 +3064,7 @@ static void ViewRefreshStep(const OverlayState& st)
 			gKeyShare.empty() || st.ratio <= 0)
 		return;
 	View& v = gViews[c];
-	if (!v.used || v.gw <= 0 || v.mask.size() != static_cast<size_t>(v.gw) * v.gh || !gMenuBoxes.empty() || gFlyout.right > gFlyout.left ||
-		gMenuBakedCount)
+	if (!v.used || v.gw <= 0 || v.mask.size() != static_cast<size_t>(v.gw) * v.gh)
 		return;
 	lastAt = now;
 	std::vector<unsigned char> cur;
@@ -7570,12 +3137,6 @@ struct DepthBuffer {
 	uintptr_t image = 0; // ZBrush's image object holding it, when found by it
 };
 static DepthBuffer gDepth;
-static std::vector<uintptr_t> gDepthDropped;  // buffers that stopped fitting
-// Every image object taken for depth, with its empty value. ZBrush keeps
-// more than one, and the one with the model in it changes (build 164: the
-// plane found with the model held only the empty value 18 s later, over the
-// whole window); DepthStep takes whichever agrees with the mask.
-static std::vector<std::pair<uintptr_t, double>> gDepthImages;
 
 static const int kDepthTypeSize[4] = {4, 2, 4, 8};
 
@@ -7659,31 +3220,6 @@ static bool DepthAtDoc(double x, double y, double& v)
 // (ZBrush's copy plane is cleared while the view moves) or from another pose
 // fails, and the caller keeps the last reading. kp: overlay pixels per
 // document pixel.
-static uintptr_t ImagePixels(uintptr_t image, int dw, int dh);
-
-// UpdateMenus: 1 where the screen shows neither the background (key) nor
-// the model (ZBrush's canvas depth) inside the viewport, outside the view
-// gizmo's corner: ZBrush's interface drawn over the canvas. False without a
-// canvas depth (cand left empty).
-static bool MenuOverEmptyCanvas(const OverlayState& st, const unsigned char* key, int w, int h, int vx0, int vy0, int vx1, int vy1,
-	std::vector<unsigned char>& cand)
-{
-	cand.clear();
-	if (!gDepth.ok || st.pixelsPerDoc <= 0)
-		return false;
-	cand.assign(static_cast<size_t>(w) * h, 0);
-	const int gizmoX = vx1 - static_cast<int>(std::min(vx1 - vx0, vy1 - vy0) * 0.3), gizmoY = vy0 + (vx1 - gizmoX);
-	DepthRows depth;
-	for (int y = vy0; y < vy1; ++y)
-		for (int x = vx0; x < vx1; ++x) {
-			const size_t i = static_cast<size_t>(y) * w + x;
-			if ((x >= gizmoX && y < gizmoY) || key[i] >= 240)
-				continue;
-			cand[i] = depth.At(x / st.pixelsPerDoc, y / st.pixelsPerDoc) == 0;
-		}
-	return true;
-}
-
 static bool CanvasDepthIn(double x, double y, double reach, double kp, double& z, double& width, int& samples)
 {
 	samples = 0;
@@ -7791,23 +3327,7 @@ static bool CanvasDepth(double x, double y, double reach, double kp, double& z, 
 	width = 0;
 	if (!gDepth.ok || reach <= 0 || kp <= 0)
 		return false;
-	if (CanvasDepthIn(x, y, reach, kp, z, width, samples))
-		return true;
-	const DepthBuffer was = gDepth;
-	for (const auto& im : gDepthImages) {
-		if (im.first == was.image)
-			continue;
-		const uintptr_t first = ImagePixels(im.first, was.w, was.h);
-		if (!first)
-			continue;
-		gDepth.base = first;
-		gDepth.image = im.first;
-		gDepth.bg = im.second;
-		if (CanvasDepthIn(x, y, reach, kp, z, width, samples))
-			return true;
-	}
-	gDepth = was;
-	return false;
+	return CanvasDepthIn(x, y, reach, kp, z, width, samples);
 }
 
 // Document points the overlay is sure about: off the model (background) and
@@ -7821,21 +3341,11 @@ static std::vector<DepthSample> DepthSamples(const OverlayState& st, int want)
 		return out;
 	int vx0, vy0, vx1, vy1;
 	ViewportRect(gKeyW, gKeyH, vx0, vy0, vx1, vy1);
-	const int gizmoX = vx1 - static_cast<int>(std::min(vx1 - vx0, vy1 - vy0) * 0.3);
 	const int step = std::max(2, static_cast<int>(sqrt(static_cast<double>(vx1 - vx0) * (vy1 - vy0) / std::max(1, want))));
 	for (int y = vy0 + step / 2; y < vy1; y += step)
 		for (int x = vx0 + step / 2; x < vx1; x += step) {
-			if (x >= gizmoX && y < gGizmoBottom)
-				continue;
-			// UI is not model evidence. In particular the JRef palette covers
-			// the canvas while Auto Fit is pressed, and its dark pixels used to
-			// invalidate a good depth plane every time the button was used.
-			const size_t at = static_cast<size_t>(y)*gKeyW+x;
-			if (OnMenu(x,y) || (x >= gFlyout.left && x < gFlyout.right && y >= gFlyout.top && y < gFlyout.bottom) ||
-				(gMenuMaskCount && at < gMenuMask.size() && gMenuMask[at]) ||
-				(gMenuBakedCount && at < gMenuBaked.size() && gMenuBaked[at]))
-				continue;
-			// Sure: the pixel and its neighbours two away all alike.
+			// Sure: the pixel and its neighbours two away all alike (anything
+			// drawn over the canvas, 128, is not).
 			bool sure = true;
 			const int k0 = gKeyShare[static_cast<size_t>(y) * gKeyW + x];
 			if (k0 > 15 && k0 < 240)
@@ -7854,112 +3364,6 @@ static std::vector<DepthSample> DepthSamples(const OverlayState& st, int want)
 	return out;
 }
 
-// Keep geometric evidence from a validated canvas. The menu detector may
-// temporarily learn an open palette as canvas, so button-time colour cannot
-// always be trusted, even after excluding recognised menu pixels.
-struct AutoFitDepthEvidence {
-	OverlayState camera;
-	int view = -1;
-	std::wstring project;
-	std::vector<DepthSample> samples;
-};
-static AutoFitDepthEvidence gAutoFitDepthEvidence;
-
-static void RememberAutoFitDepth(const OverlayState& st, const std::vector<DepthSample>& samples)
-{
-	if (!gDepth.ok || gActiveView<0 || gActiveView>=kDefaultView || gViewAway) return;
-	std::vector<DepthSample> reliable;
-	int model=0,background=0;
-	for (const auto& p : samples) {
-		double value;
-		if (!DepthAtDoc(p.x,p.y,value) || !std::isfinite(value) || fabs(value)>=1e6 ||
-			(!DepthSame(value,gDepth.bg)) != p.model) continue;
-		reliable.push_back(p);
-		(p.model ? model : background)++;
-	}
-	if (model<10 || background<10) return;
-	gAutoFitDepthEvidence={st,gActiveView,ProjectFolder(),std::move(reliable)};
-}
-
-static bool AutoFitDepthEvidenceMatches(const OverlayState& st)
-{
-	const auto& e=gAutoFitDepthEvidence;
-	const auto& c=e.camera;
-	return !e.samples.empty() && !gViewAway && e.view==gActiveView && e.project==ProjectFolder() &&
-		fabs(st.docW-c.docW)<1e-6 && fabs(st.docH-c.docH)<1e-6 &&
-		fabs(st.ratio-c.ratio)<1e-6 && fabs(st.px-c.px)<1e-3 && fabs(st.py-c.py)<1e-3 &&
-		fabs(st.screenX-c.screenX)<1e-3 && fabs(st.screenY-c.screenY)<1e-3 &&
-		fabs(st.pixelsPerDoc-c.pixelsPerDoc)<1e-6;
-}
-
-// How well a layout fits the samples: the share whose class (the empty
-// canvas's value or not) agrees with the mask, with the model's values
-// changing smoothly. Negative when it plainly does not fit.
-static double DepthFit(const unsigned char* mem, size_t size, size_t off, size_t pitch, size_t stride, int type, int scale,
-	const std::vector<DepthSample>& s, double& bg)
-{
-	const int n = kDepthTypeSize[type];
-	auto value = [&](int x, int y, double& v) {
-		const size_t at = off + static_cast<size_t>(y) * scale * pitch + static_cast<size_t>(x) * scale * stride;
-		if (at + n > size)
-			return false;
-		v = DepthValue(mem + at, type);
-		return v == v && fabs(v) < 1e30;
-	};
-	// The empty canvas: one value.
-	bool haveBg = false;
-	int bgSeen = 0, modelSeen = 0;
-	for (const DepthSample& p : s) {
-		double v;
-		if (p.model || !value(p.x, p.y, v))
-			continue;
-		if (!haveBg) {
-			bg = v;
-			haveBg = true;
-		} else if (!DepthSame(v, bg) && ++bgSeen > 3) {
-			return -1;
-		}
-	}
-	if (!haveBg)
-		return -1;
-	int agree = 0, total = 0;
-	double lo = 1e300, hi = -1e300;
-	for (const DepthSample& p : s) {
-		double v;
-		if (!value(p.x, p.y, v))
-			continue;
-		++total;
-		const bool model = !DepthSame(v, bg);
-		agree += model == p.model;
-		if (p.model && model) {
-			++modelSeen;
-			lo = std::min(lo, v);
-			hi = std::max(hi, v);
-		}
-	}
-	if (total < 50 || modelSeen < 20 || hi <= lo)
-		return -1;
-	// Depth's empty value is far beyond the model's (35840 for the empty
-	// canvas, the model -9 to -167, x64dbg). Build 161 took a mask plane,
-	// empty 1 and the model 0 to 0.998, and read depth 0 everywhere.
-	if (fabs(bg) < 4 * std::max(fabs(lo), fabs(hi)))
-		return -1;
-	// Neighbouring model pixels within a quarter of the model's range. (A
-	// twentieth, build 158, turned the real buffer down: the side of a model
-	// falls 10 document pixels a pixel in a range of 170, x64dbg.)
-	int smooth = 0, pairs = 0;
-	for (const DepthSample& p : s) {
-		double v, w;
-		if (!p.model || !value(p.x, p.y, v) || DepthSame(v, bg) || !value(p.x + 1, p.y, w) || DepthSame(w, bg))
-			continue;
-		++pairs;
-		smooth += fabs(w - v) <= (hi - lo) * 0.25;
-	}
-	if (pairs < 10 || smooth < pairs * 0.7)
-		return -1;
-	return static_cast<double>(agree) / total;
-}
-
 static void DepthLog(const char* what)
 {
 	if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
@@ -7968,434 +3372,12 @@ static void DepthLog(const char* what)
 	}
 }
 
-// ZBrush's own objects for the canvas: an image object with the document's
-// width and height as floats and a pointer to a pixels object, which holds the
-// plane's size in bytes and the address of its first pixel. The document's own
-// images are the ones its size, 32 bits a pixel; the depth among them is the
-// float plane whose empty value is far beyond the model's. Found by these
-// objects, not by guessing at memory's contents (builds 158-162: the depth
-// missed in some sessions, a mask taken for it in another).
-//
-// Their layout is learned from memory each time (ImageLayoutLearn), not taken
-// from one ZBrush build: builds 163-188 had ZBrush 2023's vtables
-// (ZBrush.exe + 0xCFD2DE8 and + 0xCFFEF90) and field offsets written in, and
-// ZBrush.exe is packed and has no type names, so another build would have
-// moved them with nothing to find them by. Tried on the running ZBrush 2023
-// before build 189, learning gave those values back, and a second image class
-// (+ 0xCFD5568) the fixed vtable had left out.
-struct ImageKind {
-	uintptr_t vt;  // the image class's vtable
-	int pixels;    // offset of the pointer to the pixels object
-	int wh;        // offset of the width and height (floats)
-};
-struct ImageLayout {
-	uintptr_t pixVt = 0;            // the pixels class's vtable
-	int sizeOff = 0, firstOff = 0;  // offsets of the size and the first pixel's address
-	std::vector<ImageKind> kinds;
-};
-static ImageLayout gImgLayout;
-
 static bool ReadOwn(uintptr_t at, void* out, size_t n)
 {
 	SIZE_T got = 0;
 	return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(at), out, n, &got) && got == n;
 }
 
-// The first pixel of an image object's plane, checked against the learned
-// layout and the document's size; 0 if it is not one.
-static uintptr_t ImagePixels(uintptr_t image, int dw, int dh)
-{
-	uintptr_t vt;
-	if (!gImgLayout.pixVt || !ReadOwn(image, &vt, 8))
-		return 0;
-	for (const ImageKind& k : gImgLayout.kinds) {
-		if (k.vt != vt)
-			continue;
-		float wh[2];
-		uintptr_t pixels, pvt, first;
-		int64_t size;
-		if (!ReadOwn(image + k.wh, wh, sizeof wh) || wh[0] != dw || wh[1] != dh || !ReadOwn(image + k.pixels, &pixels, 8) ||
-			!ReadOwn(pixels, &pvt, 8) || pvt != gImgLayout.pixVt || !ReadOwn(pixels + gImgLayout.sizeOff, &size, 8) ||
-			size != static_cast<int64_t>(dw) * dh * 4 || !ReadOwn(pixels + gImgLayout.firstOff, &first, 8))
-			return 0;
-		return first;
-	}
-	return 0;
-}
-
-// Learns the layout and finds the document's images, in two passes over
-// ZBrush's private memory. First the pixels objects: the plane's size in
-// bytes (w * h * 4), a pointer within 32 bytes after it to memory that holds
-// a plane that size, and the nearest pointer into ZBrush.exe within 256 bytes
-// before it, the object's vtable; the most common class so placed is the
-// pixels class. Then the image objects: a pointer to one of those, the
-// nearest pointer into ZBrush.exe within 512 bytes before it (the vtable),
-// and the width and height as floats between them (or just after). Returns
-// the image objects.
-static std::vector<uintptr_t> ImageLayoutLearn(int dw, int dh, size_t& scanned)
-{
-	const uintptr_t exe = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-	MODULEINFO mi = {};
-	GetModuleInformation(GetCurrentProcess(), GetModuleHandleW(nullptr), &mi, sizeof mi);
-	const uintptr_t exeEnd = exe + mi.SizeOfImage;
-	const uint64_t size = static_cast<uint64_t>(dw) * dh * 4;
-	auto privateRw = [](const MEMORY_BASIC_INFORMATION& m) { return m.Type == MEM_PRIVATE && (m.Protect & 0xff) == PAGE_READWRITE; };
-	auto planeAt = [&](uintptr_t q) {
-		MEMORY_BASIC_INFORMATION r;
-		return q && VirtualQuery(reinterpret_cast<LPCVOID>(q), &r, sizeof r) == sizeof r && r.State == MEM_COMMIT &&
-			reinterpret_cast<uintptr_t>(r.BaseAddress) + r.RegionSize >= q + size;
-	};
-	struct PixHit { uintptr_t obj, vt; int sizeOff, firstOff; };
-	const int workers = ScanWorkers();
-	std::vector<std::vector<PixHit>> pixHits(workers);
-	scanned = ScanMemory(0, privateRw, [&](int w, uintptr_t at, const unsigned char* buf, size_t starts, size_t) {
-		for (size_t i = 0; i + 8 <= starts; i += 8) {
-			uint64_t v;
-			memcpy(&v, &buf[i], 8);
-			if (v != size)
-				continue;
-			unsigned char near[0x100 + 0x28];
-			const uintptr_t field = at + i, from = field - 0x100;
-			if (!ReadOwn(from, near, sizeof near))
-				continue;
-			int firstOff = -1;
-			for (int d = 8; d <= 0x20 && firstOff < 0; d += 8) {
-				uintptr_t q;
-				memcpy(&q, near + 0x100 + d, 8);
-				if (planeAt(q))
-					firstOff = d;
-			}
-			if (firstOff < 0)
-				continue;
-			for (int d = 8; d <= 0x100; d += 8) {
-				uintptr_t q;
-				memcpy(&q, near + 0x100 - d, 8);
-				if (q >= exe && q < exeEnd) {
-					pixHits[w].push_back({field - d, q, d, d + firstOff});
-					break;
-				}
-			}
-		}
-	});
-	// The pixels class: the most common (vtable, offsets).
-	std::map<std::tuple<uintptr_t, int, int>, int> counts;
-	for (const auto& hs : pixHits)
-		for (const PixHit& h : hs)
-			++counts[{h.vt, h.sizeOff, h.firstOff}];
-	gImgLayout = ImageLayout();
-	int most = 0;
-	for (const auto& c : counts)
-		if (c.second > most) {
-			most = c.second;
-			gImgLayout.pixVt = std::get<0>(c.first);
-			gImgLayout.sizeOff = std::get<1>(c.first);
-			gImgLayout.firstOff = std::get<2>(c.first);
-		}
-	std::vector<uintptr_t> pixObjs;
-	for (const auto& hs : pixHits)
-		for (const PixHit& h : hs)
-			if (h.vt == gImgLayout.pixVt && h.sizeOff == gImgLayout.sizeOff && h.firstOff == gImgLayout.firstOff)
-				pixObjs.push_back(h.obj);
-	std::sort(pixObjs.begin(), pixObjs.end());
-	if (pixObjs.empty())
-		return {};
-	const uintptr_t lo = pixObjs.front(), hi = pixObjs.back();
-	struct ImgHit { uintptr_t obj; ImageKind kind; };
-	std::vector<std::vector<ImgHit>> imgHits(workers);
-	scanned += ScanMemory(0, privateRw, [&](int w, uintptr_t at, const unsigned char* buf, size_t starts, size_t) {
-		for (size_t i = 0; i + 8 <= starts; i += 8) {
-			uintptr_t v;
-			memcpy(&v, &buf[i], 8);
-			if (v < lo || v > hi || !std::binary_search(pixObjs.begin(), pixObjs.end(), v))
-				continue;
-			unsigned char near[0x200 + 0x40];
-			const uintptr_t field = at + i, from = field - 0x200;
-			if (!ReadOwn(from, near, sizeof near))
-				continue;
-			for (int d = 8; d <= 0x200; d += 8) {
-				uintptr_t q;
-				memcpy(&q, near + 0x200 - d, 8);
-				if (q < exe || q >= exeEnd)
-					continue;
-				// The width and height from the vtable to 64 bytes past the pointer.
-				const int o = 0x200 - d;
-				for (int k = o + 8; k + 8 <= static_cast<int>(sizeof near); k += 4) {
-					float a, b;
-					memcpy(&a, near + k, 4);
-					memcpy(&b, near + k + 4, 4);
-					if (a == dw && b == dh) {
-						imgHits[w].push_back({field - d, {q, d, k - o}});
-						break;
-					}
-				}
-				break;
-			}
-		}
-	});
-	std::vector<uintptr_t> images;
-	for (const auto& hs : imgHits)
-		for (const ImgHit& h : hs) {
-			bool known = false;
-			for (const ImageKind& k : gImgLayout.kinds)
-				known = known || (k.vt == h.kind.vt && k.pixels == h.kind.pixels && k.wh == h.kind.wh);
-			if (!known)
-				gImgLayout.kinds.push_back(h.kind);
-			images.push_back(h.obj);
-		}
-	std::sort(images.begin(), images.end());
-	images.erase(std::unique(images.begin(), images.end()), images.end());
-	return images;
-}
-
-// The document's images, found by their layout learned from memory, each
-// tried as depth (DepthFit, and its empty value far beyond the model's).
-static bool DepthFromObjects(const OverlayState& st, const std::vector<DepthSample>& samples, int dw, int dh)
-{
-	const DWORD t0 = GetTickCount();
-	size_t scanned = 0;
-	const std::vector<uintptr_t> images = ImageLayoutLearn(dw, dh, scanned);
-	gDepthImages.clear();
-	char line[600];
-	{
-		const uintptr_t exe = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-		std::string kinds;
-		for (const ImageKind& k : gImgLayout.kinds) {
-			char one[96];
-			snprintf(one, sizeof one, " [vtable +%llx, pixels at +%x, width and height at +%x]", static_cast<unsigned long long>(k.vt - exe), k.pixels, k.wh);
-			kinds += one;
-		}
-		snprintf(line, sizeof line, "by ZBrush's image objects: %zu of the document's size in %zu MB, %lu ms; learned: pixels class +%llx (size at +%x, first pixel at +%x), image classes%s",
-			images.size(), scanned >> 20, GetTickCount() - t0, static_cast<unsigned long long>(gImgLayout.pixVt ? gImgLayout.pixVt - exe : 0),
-			gImgLayout.sizeOff, gImgLayout.firstOff, kinds.empty() ? " none" : kinds.c_str());
-	}
-	DepthLog(line);
-	DepthBuffer best;
-	for (uintptr_t image : images) {
-		const uintptr_t first = ImagePixels(image, dw, dh);
-		const size_t size = static_cast<size_t>(dw) * dh * 4;
-		std::vector<unsigned char> mem(size);
-		if (!first || !ReadOwn(first, mem.data(), size))
-			continue;
-		double bg = 0;
-		double fit = DepthFit(mem.data(), size, 0, static_cast<size_t>(dw) * 4, 4, 0, 1, samples, bg);
-		// By content alone, when the mask does not settle it: as floats, one
-		// value over a fifth of the plane, and every other value a quarter of
-		// it or less (depth: 35840 empty, the model in the hundreds).
-		const float* f = reinterpret_cast<const float*>(mem.data());
-		const size_t n = static_cast<size_t>(dw) * dh;
-		std::vector<float> s;
-		for (size_t i = 0; i < n; i += n / 4096 + 1)
-			s.push_back(f[i]);
-		std::vector<float> sorted = s;
-		std::sort(sorted.begin(), sorted.end());
-		float mode = sorted.empty() ? 0 : sorted[0];
-		size_t modeCount = 0;
-		for (size_t i = 0, run = 0; i < sorted.size(); ++i) {
-			run = i && sorted[i] == sorted[i - 1] ? run + 1 : 1;
-			if (run > modeCount) {
-				modeCount = run;
-				mode = sorted[i];
-			}
-		}
-		bool byContent = modeCount * 5 >= s.size() && fabs(mode) >= 100;
-		for (float v : s)
-			if (v != mode && !(fabs(v) * 4 <= fabs(mode)))
-				byContent = false;
-		if (fit < 0 && byContent) {
-			fit = 0.5;
-			bg = mode;
-		}
-		snprintf(line, sizeof line, "  image %p, pixels %p: %s, empty %.6g", reinterpret_cast<void*>(image), reinterpret_cast<void*>(first),
-			fit < 0 ? "not depth" : fit == 0.5 ? "depth by its values" : "depth", bg);
-		DepthLog(line);
-		if (fit >= 0)
-			gDepthImages.push_back({image, bg});
-		if (fit > best.score) {
-			best.ok = true;
-			best.base = first;
-			best.scale = 1;
-			best.pitch = static_cast<size_t>(dw) * 4;
-			best.stride = 4;
-			best.type = 0;
-			best.w = dw;
-			best.h = dh;
-			best.bg = bg;
-			best.score = fit;
-			best.image = image;
-		}
-	}
-	if (!best.ok)
-		return false;
-	gDepth = best;
-	return true;
-}
-
-// Looks for the buffer: by ZBrush's image objects, else every private
-// allocation the document's size, every layout. Logs the best few.
-static void DepthScan(const OverlayState& st)
-{
-	const DWORD t0 = GetTickCount();
-	const std::vector<DepthSample> samples = DepthSamples(st, 3000);
-	const int dw = static_cast<int>(st.docW + 0.5), dh = static_cast<int>(st.docH + 0.5);
-	if (samples.size() < 200 || dw < 16 || dh < 16)
-		return;
-	if (DepthFromObjects(st, samples, dw, dh))
-		return;
-	// Allocations: base and committed size (regions of one allocation summed);
-	// and every committed region on its own, for the wider search.
-	std::vector<std::pair<uintptr_t, size_t>> allocs, regions;
-	MEMORY_BASIC_INFORMATION mbi;
-	uintptr_t addr = 0;
-	while (VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi)) == sizeof(mbi)) {
-		const uintptr_t base = reinterpret_cast<uintptr_t>(mbi.BaseAddress), next = base + mbi.RegionSize;
-		const DWORD prot = mbi.Protect & 0xff;
-		if (mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE && (prot == PAGE_READWRITE) && !(mbi.Protect & PAGE_GUARD)) {
-			const uintptr_t ab = reinterpret_cast<uintptr_t>(mbi.AllocationBase);
-			regions.push_back({base, mbi.RegionSize});
-			if (!allocs.empty() && allocs.back().first == ab && allocs.back().first + allocs.back().second == base)
-				allocs.back().second += mbi.RegionSize;
-			else if (ab == base)
-				allocs.push_back({base, mbi.RegionSize});
-		}
-		if (next <= addr)
-			break;
-		addr = next;
-	}
-	std::vector<DepthBuffer> found;
-	std::vector<unsigned char> mem;
-	size_t tried = 0, copied = 0;
-	static const int kStrides[] = {2, 4, 8, 12, 16, 20, 24, 32};
-	for (const auto& al : allocs) {
-		bool loaded = false;
-		for (int scale = 1; scale <= 2; ++scale) {
-			const size_t w = static_cast<size_t>(dw) * scale, h = static_cast<size_t>(dh) * scale;
-			for (int stride : kStrides) {
-				size_t lastPitch = 0;
-				for (size_t align : {1, 16, 32, 64}) {
-					const size_t pw = (w + align - 1) / align * align, pitch = pw * stride;
-					if (pitch == lastPitch)
-						continue;
-					lastPitch = pitch;
-					const size_t need = pitch * h;
-					if (al.second < need || al.second > need + need / 50 + (1 << 16))
-						continue;
-					if (!loaded) {
-						if (al.second > (size_t(512) << 20))
-							break;
-						mem.resize(al.second);
-						SIZE_T got = 0;
-						if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(al.first), mem.data(), mem.size(), &got) || got != mem.size())
-							break;
-						loaded = true;
-						copied += got;
-					}
-					for (size_t head = 0; head + need <= al.second && head <= 4096; head += 16)
-						for (int type = 0; type < 4; ++type)
-							for (int field = 0; field + kDepthTypeSize[type] <= stride; field += kDepthTypeSize[type]) {
-								++tried;
-								double bg = 0;
-								const double fit = DepthFit(mem.data(), mem.size(), head + field, pitch, stride, type, scale, samples, bg);
-								if (fit < 0.9)
-									continue;
-								DepthBuffer b;
-								b.ok = true;
-								b.base = al.first + head + field;
-								b.scale = scale;
-								b.pitch = pitch;
-								b.stride = stride;
-								b.type = type;
-								b.w = static_cast<int>(w);
-								b.h = static_cast<int>(h);
-								b.bg = bg;
-								b.score = fit;
-								found.push_back(b);
-							}
-				}
-			}
-		}
-	}
-	// Not a block of its own (build 160 found no allocation the right size,
-	// where 159 found the buffer 0x70 into one): the start of a long run of
-	// one value (the empty canvas along the top rows) in any committed region
-	// big enough, taken as the image's first pixel, a float plane of the
-	// document's width.
-	if (found.empty()) {
-		const size_t need = static_cast<size_t>(dw) * dh * 4;
-		for (const auto& al : regions) {
-			if (al.second < need || al.second > (size_t(512) << 20))
-				continue;
-			mem.resize(al.second);
-			SIZE_T got = 0;
-			if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(al.first), mem.data(), mem.size(), &got) || got < need)
-				continue;
-			copied += got;
-			const uint32_t* d = reinterpret_cast<const uint32_t*>(mem.data());
-			const size_t n = got / 4;
-			for (size_t i = 0; i + 512 < n; i += 256) {
-				const uint32_t v = d[i];
-				if (!v || d[i + 64] != v || d[i + 255] != v || d[i + 511] != v)
-					continue;
-				float fv;
-				memcpy(&fv, &v, 4);
-				size_t s = i, e = i;
-				while (s > 0 && d[s - 1] == v)
-					--s;
-				while (e < n && d[e] == v)
-					++e;
-				if (fabs(fv) > 1e-3 && fabs(fv) < 1e7)
-					for (int scale = 1; scale <= 2; ++scale) {
-						const size_t pitch = static_cast<size_t>(dw) * scale * 4;
-						if (s * 4 + pitch * dh * scale > got)
-							continue;
-						++tried;
-						double bg = 0;
-						const double fit = DepthFit(mem.data(), got, s * 4, pitch, 4, 0, scale, samples, bg);
-						if (fit < 0.9)
-							continue;
-						DepthBuffer b;
-						b.ok = true;
-						b.base = al.first + s * 4;
-						b.scale = scale;
-						b.pitch = pitch;
-						b.stride = 4;
-						b.type = 0;
-						b.w = dw * scale;
-						b.h = dh * scale;
-						b.bg = bg;
-						b.score = fit;
-						found.push_back(b);
-					}
-				i = e / 256 * 256;  // past the run
-			}
-		}
-	}
-	// Best first; a float before the other readings of the same bytes; a
-	// buffer dropped before (ZBrush keeps two planes alike, and one may be a
-	// copy left behind) after the rest.
-	auto dropped = [](const DepthBuffer& b) {
-		return std::find(gDepthDropped.begin(), gDepthDropped.end(), b.base) != gDepthDropped.end();
-	};
-	std::stable_sort(found.begin(), found.end(), [&](const DepthBuffer& a, const DepthBuffer& b) {
-		if (dropped(a) != dropped(b))
-			return !dropped(a);
-		if (fabs(a.score - b.score) > 0.002)
-			return a.score > b.score;
-		return (a.type == 0) > (b.type == 0);
-	});
-	char line[400];
-	snprintf(line, sizeof line, "scan: %zu allocations, %zu MB copied, %zu layouts tried in %lu ms, %zu fit (document %d x %d, %zu samples)",
-		allocs.size(), copied >> 20, tried, GetTickCount() - t0, found.size(), dw, dh, samples.size());
-	DepthLog(line);
-	static const char* kTypes[4] = {"float", "uint16", "int32", "double"};
-	for (size_t i = 0; i < found.size() && i < 8; ++i) {
-		const DepthBuffer& b = found[i];
-		snprintf(line, sizeof line, "  candidate %zu: at %p, %s every %zu bytes, rows %zu bytes, %d x %d (x%d), empty canvas %.6g, agrees %.1f%%", i,
-			reinterpret_cast<void*>(b.base), kTypes[b.type], b.stride, b.pitch, b.w, b.h, b.scale, b.bg, 100 * b.score);
-		DepthLog(line);
-	}
-	if (!found.empty())
-		gDepth = found[0];
-}
 
 // ---------------------------------------------------------------------------
 // The model's surface, from ZBrush's finished frames only, kept as points in
@@ -8446,56 +3428,19 @@ static void CloudErase(uint32_t i)
 	gCloud.pop_back();
 }
 
-// The model's pivot depth as ZBrush holds it now: the float after x and y in
-// the triplet MemFollow follows. It moves as the model turns (373 to 725
-// over one turn, build 195) and goes to 0 when a view is snapped to. False,
-// with why in the log, when the triplet's x and y are not the overlay's (it
-// runs a frame ahead during moves) or it has not followed a drag yet (copies
-// of the start's position have 0 after them and never move).
-static bool PivotDepth(const OverlayState& st, double& z)
+// The model's pivot depth as ZBrush holds it now: TransformGet's z position
+// (D+0x860). It moves as the model turns (373 to 725 over one turn, build
+// 195) and goes to 0 when a view is snapped to.
+static bool PivotDepth(const OverlayState&, double& z)
 {
 	if (gTesting) {
 		z = gTestCam.pivot;
 		return true;
 	}
-	const char* why = nullptr;
-	double xyz[3] = {0, 0, 0};
-	if (gTripletInUse < 0 || gTripletInUse >= static_cast<int>(gTriplets.size())) {
-		why = "no camera triplet";
-	} else {
-		const MemTriplet& t = gTriplets[gTripletInUse];
-		bool read;
-		if (t.x.isDouble) {
-			read = ReadOwn(t.x.addr, xyz, sizeof xyz);
-		} else {
-			float f[3];
-			read = ReadOwn(t.x.addr, f, sizeof f);
-			for (int i = 0; i < 3; ++i)
-				xyz[i] = f[i];
-		}
-		if (!read)
-			why = "unreadable";
-		else if (t.posFrames <= 0)
-			why = "triplet has not followed a drag";
-		else if (fabs(xyz[0] - st.px) >= 0.5 || fabs(xyz[1] - st.py) >= 0.5)
-			why = "triplet x and y not the overlay's";
-		else if (!(fabs(xyz[2]) < 1e6))
-			why = "not a depth";
-	}
-	static const char* lastWhy = "";
-	static double lastZ = NAN;
-	const char* now = why ? why : "read";
-	if (strcmp(now, lastWhy) || (!why && fabs(xyz[2] - lastZ) > 50)) {
-		char line[240];
-		snprintf(line, sizeof line, "model pivot depth %s: x %.3f y %.3f depth %.3f (overlay x %.3f y %.3f)", now, xyz[0], xyz[1], xyz[2], st.px, st.py);
-		DepthLog(line);
-		lastWhy = now;
-		if (!why)
-			lastZ = xyz[2];
-	}
-	if (why)
+	double pos[3], sc[3], m[9];
+	if (!zbn::Camera(pos, sc, m) || !(fabs(pos[2]) < 1e6))
 		return false;
-	z = xyz[2];
+	z = pos[2];
 	return true;
 }
 
@@ -8730,12 +3675,12 @@ static void DepthMapStep(const OverlayState& st)
 			LeaveCriticalSection(&gOverlayLock);
 		}
 	}
-	if (!gDepth.image || gDepthImages.size() < 2 || st.ratio <= 0 || GetTickCount() - cameraMovedAt < 250)
+	zbn::Img planeAImg, planeBImg;
+	if (!gDepth.ok || st.ratio <= 0 || GetTickCount() - cameraMovedAt < 250 || !zbn::Depth(planeAImg) || !zbn::LayerDepth(planeBImg) ||
+		planeAImg.w != planeBImg.w || planeAImg.h != planeBImg.h || planeAImg.stride != planeAImg.w * 4 || planeBImg.stride != planeBImg.w * 4)
 		return;
-	const int w = gDepth.w, h = gDepth.h;
-	const uintptr_t a = ImagePixels(gDepthImages[0].first, w, h), b = ImagePixels(gDepthImages[1].first, w, h);
-	if (!a || !b)
-		return;
+	const int w = planeAImg.w, h = planeAImg.h;
+	const uintptr_t a = reinterpret_cast<uintptr_t>(planeAImg.px), b = reinterpret_cast<uintptr_t>(planeBImg.px);
 	// First 16 rows of each: alike, and the model in them (or a full look
 	// at most every quarter second, for a model the rows miss).
 	static std::vector<float> rowA, rowB, planeA, planeB;
@@ -8792,7 +3737,7 @@ static void TakeFrame(const OverlayState& st, const double d[3][3], const std::v
 	// unknown, and a Persp frame read as flat puts its points wrong (build
 	// 214, its record turned down at zoom 2.35: frame after frame refused as
 	// out of step, the points started again twice).
-	if (!gTesting && gProj.empty()) {
+	if (!gTesting && !zbn::S().ok) {
 		static DWORD loggedAt = 0;
 		if (GetTickCount() - loggedAt > 10000) {
 			loggedAt = GetTickCount();
@@ -8887,16 +3832,6 @@ static void TakeFrame(const OverlayState& st, const double d[3][3], const std::v
 			if (invD > 0)
 				fprintf(t, "persp invD %.9g eye %.9g value at depth 0 %.9g\n", invD, st.ratio / invD, f.cam.pivot);
 			fprintf(t, "axes %.9g %.9g %.9g  %.9g %.9g %.9g  %.9g %.9g %.9g\n", d[0][0], d[0][1], d[0][2], d[1][0], d[1][1], d[1][2], d[2][0], d[2][1], d[2][2]);
-			if (gTripletInUse >= 0 && gTripletInUse < static_cast<int>(gTriplets.size())) {
-				const MemTriplet& tr = gTriplets[gTripletInUse];
-				float v[8] = {};
-				ReadOwn(tr.x.addr - 16, v, sizeof v);
-				fprintf(t, "triplet x at %p, scale at %+lld: around x", reinterpret_cast<void*>(tr.x.addr), static_cast<long long>(tr.s.addr) - static_cast<long long>(tr.x.addr));
-				for (float a : v)
-					fprintf(t, " %.9g", a);
-				fprintf(t, "\n");
-			}
-			RotDump(t);
 			fclose(t);
 		}
 		if (FILE* b = _wfopen((dir + L"frame" + std::to_wstring(n) + L".bin").c_str(), L"wb")) {
@@ -8972,7 +3907,7 @@ static bool CloudDepth(const Cam& c, double qx, double qy, double reach, double&
 	const size_t cells = static_cast<size_t>(gw) * gh;
 	grid.assign(cells, Bin{-1e30f, 0, 0});
 	const int n = static_cast<int>(gCloud.size());
-	const int bands = std::max(1, std::min(ScanWorkers(), n / 8192));
+	const int bands = std::max(1, std::min(static_cast<int>(std::max(1u, std::thread::hardware_concurrency())), n / 8192));
 	bandGrids.resize(bands);
 	concurrency::parallel_for(0, bands, [&](int band) {
 		std::vector<Bin>& bg = bandGrids[band];
@@ -9179,199 +4114,6 @@ static bool CloudDepth(const Cam& c, double qx, double qy, double reach, double&
 	return true;
 }
 
-// Each overlay step: finds the buffer and checks every 2 s that it still
-// fits (a new document moves it), both only with the canvas steady for half
-// a second: the capture lags ZBrush's redraw, and a check during a camera
-// move dropped the real buffer 3 s after it was found (build 159: "lost:
-// agrees with 120 of 360 pixels"), and the next scan waited 15 s. Two
-// failed checks in a row drop it; a scan follows at once, then every 5 s.
-static void DepthStep(const OverlayState& st)
-{
-	static DWORD lastScan = 0, lastCheck = 0, settledAt = 0;
-	static double lastCount = -1;
-	static int failed = 0;
-	const DWORD now = GetTickCount();
-	if (gGesture.active || gKeyShare.empty() || fabs(gModelPixels - lastCount) > 0.002 * (gModelPixels + 100)) {
-		lastCount = gModelPixels;
-		settledAt = now;
-		return;
-	}
-	if (now - settledAt < 500)
-		return;
-	if (gDepth.image && !gDepthImages.empty()) {
-		// Found by ZBrush's objects: every 2 s, each followed again (it may
-		// have moved the pixels) and the one that agrees with the mask taken,
-		// on the model and off it apart (a plane holding only the empty value
-		// agrees with nine samples in ten where the model fills a tenth).
-		if (now - lastCheck < 2000)
-			return;
-		lastCheck = now;
-		const std::vector<DepthSample> s = DepthSamples(st, 400);
-		const DepthBuffer was = gDepth;
-		double bestScore = -1;
-		DepthBuffer best = gDepth;
-		int bestModel = 0, bestModelTotal = 0;
-		static DWORD lastDiag = 0;
-		const bool diag = now - lastDiag > 6000;
-		if (diag)
-			lastDiag = now;
-		for (auto& im : gDepthImages) {
-			const uintptr_t first = ImagePixels(im.first, gDepth.w, gDepth.h);
-			if (!first)
-				continue;
-			gDepth.ok = true;
-			gDepth.base = first;
-			gDepth.image = im.first;
-			// The empty value, again from the canvas's samples: ZBrush changes
-			// it (24000, then 35840 a minute later, watching from outside).
-			{
-				std::vector<double> empties;
-				for (const DepthSample& p : s) {
-					double v;
-					if (!p.model && DepthAtDoc(p.x, p.y, v))
-						empties.push_back(v);
-				}
-				std::sort(empties.begin(), empties.end());
-				size_t run = 0, most = 0;
-				double mode = im.second;
-				for (size_t i = 0; i < empties.size(); ++i) {
-					run = i && empties[i] == empties[i - 1] ? run + 1 : 1;
-					if (run > most) {
-						most = run;
-						mode = empties[i];
-					}
-				}
-				if (most * 2 > empties.size() && fabs(mode) >= 100)
-					im.second = mode;
-			}
-			gDepth.bg = im.second;
-			int on = 0, onTotal = 0, off = 0, offTotal = 0;
-			for (const DepthSample& p : s) {
-				double v;
-				if (!DepthAtDoc(p.x, p.y, v))
-					continue;
-				const bool model = !DepthSame(v, gDepth.bg);
-				(p.model ? onTotal : offTotal)++;
-				(p.model ? on : off) += model == p.model;
-			}
-			if (onTotal < 10 || offTotal < 10)
-				continue;
-			const double score = std::min(static_cast<double>(on) / onTotal, static_cast<double>(off) / offTotal);
-			// Where the plane's model is against the mask's, to tell a stale
-			// plane (the model where it was) from an empty one or one off by a
-			// scale or shift (build 165: the model at 4 of the mask's 65).
-			if (score < 0.85 && diag) {
-				std::vector<float> plane(static_cast<size_t>(gDepth.w) * gDepth.h);
-				if (ReadOwn(first, plane.data(), plane.size() * 4)) {
-					size_t count = 0;
-					int px0 = gDepth.w, py0 = gDepth.h, px1 = -1, py1 = -1;
-					for (int y = 0; y < gDepth.h; ++y)
-						for (int x = 0; x < gDepth.w; ++x) {
-							const double v = plane[static_cast<size_t>(y) * gDepth.w + x];
-							if (DepthSame(v, gDepth.bg) || !(fabs(v) < 1e6))
-								continue;
-							++count;
-							px0 = std::min(px0, x);
-							py0 = std::min(py0, y);
-							px1 = std::max(px1, x);
-							py1 = std::max(py1, y);
-						}
-					int mx0 = 1 << 30, my0 = 1 << 30, mx1 = -1, my1 = -1;
-					for (const DepthSample& p : s)
-						if (p.model) {
-							mx0 = std::min(mx0, p.x);
-							my0 = std::min(my0, p.y);
-							mx1 = std::max(mx1, p.x);
-							my1 = std::max(my1, p.y);
-						}
-					char line[300];
-					snprintf(line, sizeof line, "  image %p: model %d/%d, canvas %d/%d; plane's model %zu px in %d %d to %d %d, the mask's in %d %d to %d %d", reinterpret_cast<void*>(im.first),
-						on, onTotal, off, offTotal, count, px0, py0, px1, py1, mx0, my0, mx1, my1);
-					DepthLog(line);
-				}
-			}
-			// The plane in use stays while it fits (CanvasDepth moves to the
-			// plane ZBrush redraws as the view moves; both fit while it is still).
-			if (score > bestScore + (im.first == was.image ? -0.05 : best.image == was.image && bestScore >= 0.85 ? 0.05 : 0)) {
-				bestScore = score;
-				best = gDepth;
-				bestModel = on;
-				bestModelTotal = onTotal;
-			}
-		}
-		if (bestScore < 0 && ImagePixels(was.image, was.w, was.h)) {
-			// Too little model or canvas in view to judge: as it was.
-			gDepth = was;
-			gDepth.base = ImagePixels(was.image, was.w, was.h);
-			return;
-		}
-		gDepth = best;
-		gDepth.ok = bestScore >= 0.85;
-		if (gDepth.ok)
-			RememberAutoFitDepth(st,s);
-		if (gDepth.ok != was.ok || gDepth.image != was.image) {
-			char line[200];
-			snprintf(line, sizeof line, "%s image %p: the model at %d of the mask's %d model pixels", gDepth.ok ? "using" : "no plane fits, best",
-				reinterpret_cast<void*>(gDepth.image), bestModel, bestModelTotal);
-			DepthLog(line);
-		}
-		if (bestScore < 0 && !ImagePixels(gDepth.image, gDepth.w, gDepth.h)) {
-			DepthLog("image objects gone, looking again");
-			gDepth = DepthBuffer();
-			gDepthImages.clear();
-			lastScan = 0;
-		}
-		return;
-	}
-	if (!gDepth.ok) {
-		// A scan copies a few hundred MB (0.9 s, build 161): at most every
-		// 30 s, at once after a drop.
-		if (now - lastScan < 30000 && lastScan)
-			return;
-		lastScan = now;
-		DepthScan(st);
-		failed = 0;
-		return;
-	}
-	if (now - lastCheck < 2000)
-		return;
-	lastCheck = now;
-	if (gDepth.image) {
-		// Found by ZBrush's objects: followed again (it may have moved the
-		// pixels), not judged by the mask.
-		const uintptr_t first = ImagePixels(gDepth.image, gDepth.w, gDepth.h);
-		if (!first) {
-			DepthLog("image object gone, looking again");
-			gDepth.ok = false;
-			lastScan = 0;
-		} else {
-			gDepth.base = first;
-		}
-		return;
-	}
-	const std::vector<DepthSample> s = DepthSamples(st, 400);
-	int agree = 0, total = 0;
-	for (const DepthSample& p : s) {
-		double v;
-		if (!DepthAtDoc(p.x, p.y, v))
-			continue;
-		++total;
-		agree += !DepthSame(v, gDepth.bg) == p.model;
-	}
-	if (total >= 50 && agree < total * 0.85) {
-		char line[160];
-		snprintf(line, sizeof line, "check failed: agrees with %d of %d pixels%s", agree, total, failed ? ", dropped" : "");
-		DepthLog(line);
-		if (++failed >= 2) {
-			gDepth.ok = false;
-			gDepthDropped.push_back(gDepth.base);
-			lastScan = 0;
-		}
-	} else {
-		failed = 0;
-	}
-}
-
 // Waits (up to 2 s) for a queued recording to be done.
 static void WaitViewRecord()
 {
@@ -9380,57 +4122,16 @@ static void WaitViewRecord()
 }
 
 
+
 // ---------------------------------------------------------------------------
-// ZBrush's rotation, read from memory like the zoom and pan, so the DLL
-// sees snaps to a view itself (ZScript's Live loop does not keep running).
-// The angles TransformGet reports are not stored as such (build 70's search
-// for them found nothing that followed), so this looks for the rotation
-// matrix instead, which needs no knowledge of ZBrush's angle convention: at
-// the Overlay press's first rotated test view, every 3 x 3 block of floats
-// or doubles (rows 3 or 4 values apart) that is a rotation (orthonormal) and
-// not axis-aligned; at the next test views, those still rotations that
-// changed. A snapped view's matrix has only -1, 0 and 1 in it, which also
+// ZBrush's rotation (D+0x8B0, ZbNative.h), so the DLL sees snaps to a view
+// itself. A snapped view's matrix has only -1, 0 and 1 in it, which also
 // identifies the view (RotCode).
 // ---------------------------------------------------------------------------
-struct RotCand {
-	uintptr_t addr;
-	bool isDouble;
-	int stride;  // values from one row to the next
-	double m[9];
-	DWORD changedAt;
-	double settled[9];  // m when the view was last looked up
-	bool unit;          // stored as a pure rotation (not scaled by the zoom)
-	double m1[9], m2[9];  // at the first and second test views
-	// How it relates to the reference copy (see RotRelate): -1 not known,
-	// else bit 0 transposed, bits 1-3 and 4-6 the signs of the diagonal
-	// matrices on its left and right.
-	int rel;
-	// Changed in a drag taken for a pan or zoom: judged once the drag is over
-	// (RotCodes).
-	bool panStep = false;
-	// Remembers a departure even if the camera returns exactly to settled
-	// before the next lookup (a quick turn followed by a same-view snap).
-	bool changedSinceSettled = false;
-};
-static std::vector<RotCand> gRotCands;
-static int gRotNarrowings = 0;
-static bool gRotLocked = false;
-static DWORD gRotChangedAt = 0;
 static bool gRotSettled = true;
-// Scripted test views and their final redraw can update camera copies with
-// no mouse button held. They must not be classified as idle brush matrices.
-static DWORD gRotWatchUntil = 0;
-
-static bool IsRotation(const double* m)
-{
-	for (int i = 0; i < 3; ++i)
-		for (int j = i; j < 3; ++j) {
-			const double d = m[i * 3] * m[j * 3] + m[i * 3 + 1] * m[j * 3 + 1] + m[i * 3 + 2] * m[j * 3 + 2];
-			if (fabs(d - (i == j ? 1 : 0)) > 2e-3)
-				return false;
-		}
-	return true;
-}
+static DWORD gRotChangedAt = 0;
+static double gRotLast[9];
+static bool gRotHave = false, gRotMovedSinceSettled = false;
 
 // The view's code: each entry rounded to -1, 0 or 1, packed base 3, or -1
 // if the matrix is not axis-aligned (not a snapped view).
@@ -9446,390 +4147,24 @@ static int RotCode(const double* m)
 	return code;
 }
 
-static void RotFromBytes(const unsigned char* b, bool isDouble, int stride, double* m)
-{
-	for (int r = 0; r < 3; ++r)
-		for (int c = 0; c < 3; ++c) {
-			const size_t at = static_cast<size_t>(r * stride + c);
-			if (isDouble) {
-				memcpy(&m[r * 3 + c], b + at * 8, 8);
-			} else {
-				float f;
-				memcpy(&f, b + at * 4, 4);
-				m[r * 3 + c] = f;
-			}
-		}
-}
-
-// Divides out a uniform scale: ZBrush's drawing matrix is the rotation times
-// the zoom (build 76's search only took unit rows and found a copy that is
-// not updated when the view goes back to front). False unless the three
-// rows have the same length.
-static bool Unscale(double* m)
-{
-	double n[3];
-	for (int r = 0; r < 3; ++r) {
-		n[r] = sqrt(m[r * 3] * m[r * 3] + m[r * 3 + 1] * m[r * 3 + 1] + m[r * 3 + 2] * m[r * 3 + 2]);
-		if (!(n[r] > 1e-6 && n[r] < 1e9))
-			return false;
-	}
-	if (fabs(n[1] / n[0] - 1) > 2e-3 || fabs(n[2] / n[0] - 1) > 2e-3)
-		return false;
-	for (int i = 0; i < 9; ++i)
-		m[i] /= n[i / 3];
-	return true;
-}
-
-static bool RotRead(const RotCand& c, double* m)
-{
-	unsigned char b[11 * 8];
-	const size_t n = static_cast<size_t>(2 * c.stride + 3) * (c.isDouble ? 8 : 4);
-	SIZE_T got = 0;
-	if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(c.addr), b, n, &got) || got != n)
-		return false;
-	RotFromBytes(b, c.isDouble, c.stride, m);
-	for (int i = 0; i < 9; ++i)
-		if (m[i] != m[i])
-			return false;
-	return Unscale(m) && IsRotation(m);
-}
-
-// The traces (sum of the diagonal) a rotation by these Euler angles can have,
-// for every order of applying them and every sign convention: the trace
-// depends only on the angle turned, so it needs no knowledge of ZBrush's
-// convention, and lets the scan keep only blocks that are this rotation
-// (build 74's scan filled up with other rotations before reaching it).
-static std::vector<double> EulerTraces(const double* deg)
-{
-	std::vector<double> traces;
-	const int orders[6][3] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
-	for (const auto& o : orders)
-		for (int signs = 0; signs < 8; ++signs) {
-			double m[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-			for (int k = 0; k < 3; ++k) {
-				const int axis = o[k];
-				const double a = deg[axis] * 3.14159265358979323846 / 180 * ((signs >> axis) & 1 ? -1 : 1);
-				const double c = cos(a), sn = sin(a);
-				double r[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-				const int i = (axis + 1) % 3, j = (axis + 2) % 3;
-				r[i * 3 + i] = c;
-				r[i * 3 + j] = -sn;
-				r[j * 3 + i] = sn;
-				r[j * 3 + j] = c;
-				double t[9];
-				for (int y = 0; y < 3; ++y)
-					for (int x = 0; x < 3; ++x)
-						t[y * 3 + x] = r[y * 3] * m[x] + r[y * 3 + 1] * m[3 + x] + r[y * 3 + 2] * m[6 + x];
-				memcpy(m, t, sizeof(m));
-			}
-			traces.push_back(m[0] + m[4] + m[8]);
-		}
-	return traces;
-}
-
-static bool RotMatchesTraces(const double* m, const std::vector<double>& traces)
-{
-	for (int flips = 0; flips < 8; ++flips) {
-		const double tr = (flips & 1 ? -m[0] : m[0]) + (flips & 2 ? -m[4] : m[4]) + (flips & 4 ? -m[8] : m[8]);
-		for (double t : traces)
-			if (fabs(tr - t) < 3e-3)
-				return true;
-	}
-	return false;
-}
-
-// The rotation's search in parts, like MemScanJob.
-struct RotScanJob {
-	static const size_t kMax = 200000;
-	std::vector<double> traces;
-	int workers;
-	std::vector<std::vector<RotCand>> found;
-	std::vector<size_t> rowsBy;
-	std::vector<std::vector<float>> normsF;
-	std::vector<std::vector<double>> normsD;
-	explicit RotScanJob(const double* deg);
-	void Piece(int w, uintptr_t at, const unsigned char* buf, size_t starts, size_t got);
-	void Finish(size_t scanned, DWORD t0);
-};
-
-RotScanJob::RotScanJob(const double* deg) : traces(EulerTraces(deg)), workers(ScanWorkers()), found(workers), rowsBy(workers),
-	normsF(workers), normsD(workers)
-{
-	gRotCands.clear();
-	gRotNarrowings = 0;
-}
-
-void RotScanJob::Piece(int w, uintptr_t at, const unsigned char* buf, size_t starts, size_t got)
-{
-	{
-		std::vector<RotCand>& out = found[w];
-		size_t rows = 0;
-		// The squared length of the three values from every position, as
-		// floats and as doubles, in plain loops the compiler does several at
-		// a time; the quick tests below then only compare (build 183 worked
-		// each out per position and type: most of the scan's time). A 4 KB
-		// block at a time, so the lengths stay in the core's cache (build
-		// 184 did the whole 4 MB piece first, and wrote and read back 8 MB
-		// more per piece than it scanned: 1.5 s against 183's 1.0 s).
-		const size_t cf = got / 4, cd = got / 8;
-		std::vector<float>& nf = normsF[w];
-		std::vector<double>& nd = normsD[w];
-		nf.resize(cf);
-		nd.resize(cd);
-		const float* fv = reinterpret_cast<const float*>(buf);
-		const double* dv = reinterpret_cast<const double*>(buf);
-		const size_t kBlock = 4096;
-		for (size_t i = 0; i < starts && i + 11 * 4 <= got; i += 4) {
-			if (i % kBlock == 0) {
-				// Lengths for this block's positions and the 4 rows past it.
-				const size_t fEnd = std::min(cf >= 2 ? cf - 2 : 0, (i + kBlock) / 4 + 4);
-				const size_t dEnd = std::min(cd >= 2 ? cd - 2 : 0, (i + kBlock) / 8 + 4);
-				for (size_t k = i / 4; k < fEnd; ++k)
-					nf[k] = fv[k] * fv[k] + fv[k + 1] * fv[k + 1] + fv[k + 2] * fv[k + 2];
-				for (size_t k = i / 8; k < dEnd; ++k)
-					nd[k] = dv[k] * dv[k] + dv[k + 1] * dv[k + 1] + dv[k + 2] * dv[k + 2];
-			}
-			for (int isDouble = 0; isDouble < 2; ++isDouble) {
-				const size_t sz = isDouble ? 8 : 4;
-				if (isDouble && (i % 8 != 0 || i + 11 * 8 > got))
-					continue;
-				// Quick tests first: the first row has a sensible length, and
-				// the second row the same length (Unscale's test without the
-				// square roots; most memory fails it, and the full test on
-				// every sensible row was most of the scan's time).
-				const size_t k = i / sz;
-				const double n0 = isDouble ? nd[k] : nf[k];
-				if (!(n0 > 1e-12 && n0 < 1e18))
-					continue;
-				++rows;
-				for (int stride = 3; stride <= 4; ++stride) {
-					if (i + static_cast<size_t>(2 * stride + 3) * sz > got || out.size() >= kMax)
-						continue;
-					const double n1 = isDouble ? nd[k + stride] : nf[k + stride];
-					if (!(fabs(n1 / n0 - 1) <= 4.1e-3))
-						continue;
-					double m[9];
-					RotFromBytes(&buf[i], isDouble != 0, stride, m);
-					if (!Unscale(m) || !IsRotation(m) || RotCode(m) >= 0)
-						continue;
-					// With any axis flipped (a copy may be in screen
-					// coordinates), its diagonal entries change sign.
-					if (!RotMatchesTraces(m, traces))
-						continue;
-					double raw[9];
-					RotFromBytes(&buf[i], isDouble != 0, stride, raw);
-					RotCand c = {at + i, isDouble != 0, stride, {}, 0, {}, fabs(sqrt(raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2]) - 1) < 2e-3, {}, {}, -1};
-					memcpy(c.m, m, sizeof(m));
-					memcpy(c.m1, m, sizeof(m));
-					out.push_back(c);
-				}
-			}
-		}
-		rowsBy[w] += rows;
-	}
-}
-
-void RotScanJob::Finish(size_t scanned, DWORD t0)
-{
-	size_t rows = 0;
-	for (int w = 0; w < workers; ++w) {
-		rows += rowsBy[w];
-		for (size_t k = 0; k < found[w].size() && gRotCands.size() < kMax; ++k)
-			gRotCands.push_back(found[w][k]);
-	}
-	// In address order, as one pass over memory found them.
-	std::sort(gRotCands.begin(), gRotCands.end(), [](const RotCand& a, const RotCand& b) { return a.addr < b.addr; });
-	if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-		fprintf(f, "%lu rotation matrix scan: %zu MB in %lu ms on %d cores, %zu rows tried, %zu rotations by this angle found%s\n", GetTickCount(),
-			scanned >> 20, GetTickCount() - t0, workers, rows, gRotCands.size(), gRotCands.size() >= kMax ? " (FULL)" : "");
-		fclose(f);
-	}
-}
-
-static void RotScan(const double* deg)
-{
-	const DWORD t0 = GetTickCount();
-	RotScanJob job(deg);
-	const size_t scanned = ScanMemory(11 * 8, CameraRegion, [&](int w, uintptr_t at, const unsigned char* buf, size_t starts, size_t got) {
-		job.Piece(w, at, buf, starts, got);
-	});
-	job.Finish(scanned, t0);
-}
-
-// Both searches in one pass over memory: reading ZBrush's 3.5-4 GB is most of
-// each (build 188: 1.4 s for the camera, then 1.3 s more for the rotation).
-static void CameraScan(double sx, double px, double py, const double* deg)
-{
-	const DWORD t0 = GetTickCount();
-	MemScanJob mem(sx, px, py);
-	RotScanJob rot(deg);
-	const size_t scanned = ScanMemory(11 * 8, CameraRegion, [&](int w, uintptr_t at, const unsigned char* buf, size_t starts, size_t got) {
-		mem.Piece(w, at, buf, starts, got);
-		rot.Piece(w, at, buf, starts, got);
-	});
-	mem.Finish(scanned, t0);
-	rot.Finish(scanned, t0);
-}
-
-// Keeps the candidates that are still rotations and changed with the view.
-static void RotNarrow()
-{
-	std::vector<RotCand> keep;
-	for (const RotCand& c : gRotCands) {
-		double m[9];
-		// TransformGet's Euler values are used to seed the initial scan.
-		// Subsequent drawing matrices may include the tool's existing frame;
-		// requiring their trace to match those Euler values discarded every
-		// live candidate in build 236. Validate the observed change instead.
-		if (!RotRead(c, m))
-			continue;
-		double change = 0;
-		for (int i = 0; i < 9; ++i)
-			change = std::max(change, fabs(m[i] - c.m[i]));
-		if (change < 0.02)
-			continue;
-		keep.push_back(c);
-		memcpy(keep.back().m, m, sizeof(m));
-		if (gRotNarrowings == 0)
-			memcpy(keep.back().m2, m, sizeof(m));
-	}
-	gRotCands.swap(keep);
-	++gRotNarrowings;
-}
-
-// Applies a relation: D1 * (transposed?) m * D2, the signs from rel.
-static void RotApply(int rel, const double* m, double* out)
-{
-	for (int r = 0; r < 3; ++r)
-		for (int c = 0; c < 3; ++c) {
-			const double v = rel & 1 ? m[c * 3 + r] : m[r * 3 + c];
-			const double s1 = (rel >> (1 + r)) & 1 ? -1 : 1, s2 = (rel >> (4 + c)) & 1 ? -1 : 1;
-			out[r * 3 + c] = s1 * v * s2;
-		}
-}
-
-// Every rotation copy as read now, raw and in the reference layout.
-static void RotDump(FILE* f)
-{
-	for (const RotCand& c : gRotCands) {
-		double m[9], canon[9];
-		if (!RotRead(c, m))
-			continue;
-		fprintf(f, "rotation %s %s stride %d relation %d raw", c.unit ? "pure" : "scaled", c.isDouble ? "double" : "float", c.stride, c.rel);
-		for (double v : m)
-			fprintf(f, " %.6f", v);
-		if (c.rel >= 0) {
-			RotApply(c.rel, m, canon);
-			fprintf(f, " canon");
-			for (double v : canon)
-				fprintf(f, " %.6f", v);
-		}
-		fprintf(f, "\n");
-	}
-}
-
-// The camera's axes in the model's frame at any angle, as ViewAxes gives a
-// snapped view's (d[0] screen right, d[1] screen down, d[2] towards the
-// camera), from the rotation copies: each put in the reference layout (the
-// one kViewCodes was read from) and its rows made unit length (some copies
-// carry the zoom); of the copies two or more agree on, those that changed
-// last (RotCodes), the most of them on a tie. Through a turn only three of
-// ZBrush's nine follow it, the rest catching up when the button is let go:
-// builds to 215 took the one most agreed with, the rotation from before the
-// turn, all through it, and with Persp on (ZBrush's pan and zoom move as it
-// turns) the cells ran half a window off and snapped back on release.
-// False until the copies are found.
 static bool CameraAxes(double d[3][3])
 {
 	if (gTesting) {
 		memcpy(d, gTestCam.d, sizeof gTestCam.d);
 		return true;
 	}
-	if (!gRotLocked)
-		return false;
 	if (gAxesHold && gAxesHeldSet) {
 		memcpy(d, gAxesHeld, sizeof gAxesHeld);
 		return true;
 	}
-	std::vector<std::vector<double>> got;
-	std::vector<DWORD> changed;
-	const DWORD now = GetTickCount();
-	for (const RotCand& c : gRotCands) {
-		if (c.rel < 0)
-			continue;
-		double m[9], canon[9];
-		if (!RotRead(c, m))
-			continue;
-		// Changed since RotCodes last read it: changed now.
-		bool fresh = false;
-		for (int k = 0; k < 9; ++k)
-			fresh = fresh || fabs(m[k] - c.m[k]) > 5e-4;
-		RotApply(c.rel, m, canon);
-		bool ok = true;
-		for (int r = 0; r < 3 && ok; ++r) {
-			const double len = sqrt(canon[r * 3] * canon[r * 3] + canon[r * 3 + 1] * canon[r * 3 + 1] + canon[r * 3 + 2] * canon[r * 3 + 2]);
-			ok = len > 1e-6;
-			for (int k = 0; k < 3 && ok; ++k)
-				canon[r * 3 + k] /= len;
-		}
-		if (ok) {
-			got.push_back(std::vector<double>(canon, canon + 9));
-			changed.push_back(fresh ? now : c.changedAt);
-		}
-	}
-	if (got.empty())
+	double pos[3], sc[3], m[9], f[9];
+	if (!zbn::Camera(pos, sc, m))
 		return false;
-	// Turning, or turned under a second ago: ZBrush copies the turned rotation
-	// into the six copies that wait for the button some 80 ms after it is let
-	// go, and a read between its writes took the six from before the turn for
-	// a frame (build 221, the cells off and back on release).
-	static DWORD turnedAt = 0;
-	if (Turning())
-		turnedAt = now;
-	const bool turning = now - turnedAt < 1000;
-	size_t best = 0;
-	int bestAgree = -1;
-	DWORD bestAt = 0;
-	for (size_t i = 0; i < got.size(); ++i) {
-		int agree = 0;
-		DWORD at = changed[i];
-		for (size_t j = 0; j < got.size(); ++j) {
-			double diff = 0;
-			for (int k = 0; k < 9; ++k)
-				diff = std::max(diff, fabs(got[i][k] - got[j][k]));
-			if (diff < 1e-3) {
-				++agree;
-				if (static_cast<int>(changed[j] - at) > 0)
-					at = changed[j];
-			}
-		}
-		// A group of two or more over a lone copy (not while turning); then
-		// the one that changed last; then the larger. While turning a lone copy
-		// is a live one caught mid-step: ZBrush writes its three live copies
-		// one after another, a read between the writes finds all three apart,
-		// and build 216 then took the six from before the turn for that frame
-		// (the cells flicked back and forth through the turn).
-		bool better;
-		if (bestAgree < 0)
-			better = true;
-		else if (!turning && (agree >= 2) != (bestAgree >= 2))
-			better = agree >= 2;
-		else if (at != bestAt)
-			better = static_cast<int>(at - bestAt) > 0;
-		else
-			better = agree > bestAgree;
-		if (better) {
-			bestAgree = agree;
-			bestAt = at;
-			best = i;
-		}
-	}
-	double m[9];
-	RotFix(got[best].data(), m);
+	RotFix(m, f);
 	for (int c = 0; c < 3; ++c) {
-		d[0][c] = m[c];
-		d[1][c] = -m[3 + c];
-		d[2][c] = m[6 + c];
+		d[0][c] = f[c];
+		d[1][c] = -f[3 + c];
+		d[2][c] = f[6 + c];
 	}
 	if (gAxesHold) {
 		memcpy(gAxesHeld, d, sizeof gAxesHeld);
@@ -9838,593 +4173,83 @@ static bool CameraAxes(double d[3][3])
 	return true;
 }
 
-// ZBrush's camera through a turn with Persp on. ZBrush turns about a point
-// of the model (Q, a point of the surface, its own for each turn) that stays
-// where it is on screen at the same size: three still states either side of
-// two turns (frames, build 220) put one point at the same place and size to
-// 0.00 px, and every pan and zoom ZBrush wrote through an 8 s turn kept that
-// point at its distance from the origin to 0.5 units, at zooms 1.9 to 5.1.
-// ZBrush's pan and zoom (the origin's place and size) swing 300-600 px a
-// frame then, and read a frame apart from the rotation they put the cells
-// anywhere (builds 216-220); with Q, the rotation alone gives them, as it
-// gives them to ZBrush. Q is solved from the pan and zoom ZBrush writes in
-// the turn, each a point at Q's distance from the origin whatever rotation it
-// went with, so the reads need not be paired with the rotation at all. The
-// eye is ZBrush's record as read with each (it moves through a drag). Builds
-// 221-226 took it as max(E0, 0.7257 zoom E0), as in build 220's frames
-// (zooms 2.3-5.1); still at zoom 1.51 the record read 1415, not 1551, and no
-// turn's Q fitted (build 226: none in a session).
-struct Orbit {
-	bool restOk = false;  // the state the turn started from, held still
-	double restR = 0, restX = 0, restY = 0, restEye = 0, restD[3][3] = {}, cx = 0, cy = 0;
-	bool turning = false, solved = false, logged = false, haveQ = false;
-	double q[3] = {}, sx = 0, sy = 0, m = 0, rms = 0;
-	std::vector<std::array<double, 4>> samples;  // ZBrush's (zoom, x, y, eye) this turn
-};
-static Orbit gOrbit;
-
-// Q's place and size on screen in the still state.
-static bool OrbitAnchor(Orbit& o, const double q[3], double& sx, double& sy, double& m)
-{
-	double s[3];
-	for (int a = 0; a < 3; ++a)
-		s[a] = q[0] * o.restD[a][0] + q[1] * o.restD[a][1] + q[2] * o.restD[a][2];
-	const double f = 1 - s[2] * o.restR / o.restEye;
-	if (f <= 0.05)
-		return false;
-	sx = o.cx + (s[0] * o.restR + o.restX - o.cx) / f;
-	sy = o.cy + (s[1] * o.restR + o.restY - o.cy) / f;
-	m = o.restR / f;
-	return true;
-}
-
-// Each written pan and zoom's distance of Q from the origin, less Q's own.
-static bool OrbitResiduals(Orbit& o, const double q[3], std::vector<double>& res)
-{
-	double sx, sy, m;
-	if (!OrbitAnchor(o, q, sx, sy, m))
-		return false;
-	const double len = sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]);
-	res.clear();
-	for (const auto& p : o.samples) {
-		const double r = p[0], f = r / m, e = p[3];
-		const double z = (1 - f) * e / r, a = (o.cx + (sx - o.cx) * f - p[1]) / r, b = (o.cy + (sy - o.cy) * f - p[2]) / r;
-		res.push_back(sqrt(a * a + b * b + z * z) - len);
-	}
-	return true;
-}
-
-// Gauss-Newton from a starting point; false if it fails. rms in model units.
-static bool OrbitFit(Orbit& o, double q[3], double& rms)
-{
-	std::vector<double> res, step;
-	for (int it = 0; it < 30; ++it) {
-		if (!OrbitResiduals(o, q, res))
-			return false;
-		const size_t n = res.size();
-		std::vector<std::array<double, 3>> jac(n);
-		for (int t = 0; t < 3; ++t) {
-			double qq[3] = {q[0], q[1], q[2]};
-			qq[t] += 0.5;
-			if (!OrbitResiduals(o, qq, step))
-				return false;
-			for (size_t i = 0; i < n; ++i)
-				jac[i][t] = (step[i] - res[i]) / 0.5;
-		}
-		double m[3][4] = {};
-		for (size_t i = 0; i < n; ++i)
-			for (int r = 0; r < 3; ++r) {
-				for (int c = 0; c < 3; ++c)
-					m[r][c] += jac[i][r] * jac[i][c];
-				m[r][3] -= jac[i][r] * res[i];
-			}
-		const double scale = m[0][0] + m[1][1] + m[2][2];
-		for (int col = 0; col < 3; ++col) {
-			int piv = col;
-			for (int r = col + 1; r < 3; ++r)
-				if (fabs(m[r][col]) > fabs(m[piv][col]))
-					piv = r;
-			for (int c = 0; c < 4; ++c)
-				std::swap(m[col][c], m[piv][c]);
-			// Samples too alike to fix all three of Q's coordinates.
-			if (fabs(m[col][col]) < 1e-6 * scale)
-				return false;
-			for (int r = 0; r < 3; ++r)
-				if (r != col) {
-					const double f = m[r][col] / m[col][col];
-					for (int c = col; c < 4; ++c)
-						m[r][c] -= f * m[col][c];
-				}
-		}
-		double moved = 0;
-		for (int t = 0; t < 3; ++t) {
-			const double dq = std::max(-200.0, std::min(200.0, m[t][3] / m[t][t]));
-			q[t] += dq;
-			moved = std::max(moved, fabs(dq));
-		}
-		if (moved < 0.01)
-			break;
-	}
-	if (!OrbitResiduals(o, q, res) || res.empty())
-		return false;
-	double sum = 0;
-	for (double v : res)
-		sum += v * v;
-	rms = sqrt(sum / res.size());
-	return true;
-}
-
-static void OrbitLog(const char* line)
-{
-	if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-		fprintf(f, "%lu persp turn: %s\n", GetTickCount(), line);
-		fclose(f);
-	}
-}
-
-// ZBrush's pan and zoom for rotation d from the orbit, with the eye at eye.
-static bool OrbitCam(const Orbit& o, const double d[3][3], double eye, double& r, double& x, double& y)
-{
-	double s[3];
-	for (int a = 0; a < 3; ++a)
-		s[a] = o.q[0] * d[a][0] + o.q[1] * d[a][1] + o.q[2] * d[a][2];
-	// Q's size m is zoom / (1 - z zoom / eye).
-	r = o.m / (1 + o.m * s[2] / eye);
-	const double f = r / o.m;
-	if (!(r > 0) || f <= 0.05)
-		return false;
-	x = o.cx + (o.sx - o.cx) * f - s[0] * r;
-	y = o.cy + (o.sy - o.cy) * f - s[1] * r;
-	return true;
-}
-
-// st's pan and zoom for the cells: from the orbit at the rotation the cells
-// are laid out with while ZBrush turns in Persp, as read otherwise. Keeps
-// the still state, gathers ZBrush's pan and zoom through a turn and solves Q.
-// gOrbitOn while the cells are to use it (ProjInvD then takes the eye the
-// orbit went by: the record as read here).
-static void OrbitPan(OverlayState& st)
-{
-	Orbit& o = gOrbit;
-	gOrbitOn = false;
-	double d[3][3];
-	bool persp = false;
-	double eye = 0;
-	if (gTesting || !CameraAxes(d) || !ProjRead(st.docW, st.docH, persp, eye) || !persp || eye <= 0 || st.ratio <= 0) {
-		o.restOk = o.turning = false;
-		return;
-	}
-	// Each drag turns about its own point: a new button press starts a new
-	// turn, from the orbit's state where the last one stopped (ZBrush's pan
-	// and zoom may not have come to rest in between: build 221 kept the first
-	// drag's point for the second, 260 px off at its end).
-	static POINT down = {-1, -1};
-	const bool newDrag = gGesture.active && (gGesture.down.x != down.x || gGesture.down.y != down.y);
-	if (gGesture.active)
-		down = gGesture.down;
-	if (newDrag && o.turning && o.solved) {
-		double r, x, y;
-		if (OrbitCam(o, d, eye, r, x, y)) {
-			o.restR = r;
-			o.restX = x;
-			o.restY = y;
-			o.restEye = eye;
-			memcpy(o.restD, d, sizeof d);
-			o.restOk = true;
-		}
-		o.turning = false;
-	}
-	if (!Turning()) {
-		static DWORD endedAt = 0;
-		if (o.turning && o.solved) {
-			// After the button is let go ZBrush's pan and zoom come to rest a
-			// frame or more after its rotation; the orbit is used until they
-			// meet it, so the cells do not move on release (build 221 went back
-			// to ZBrush's pan and zoom at once, a frame of the old ones). A
-			// second at most.
-			double r, x, y;
-			const bool ok = OrbitCam(o, d, eye, r, x, y);
-			if (endedAt == 0)
-				endedAt = GetTickCount();
-			const bool met = ok && fabs(x - st.px) < 1.5 && fabs(y - st.py) < 1.5 && fabs(r / st.ratio - 1) < 0.003;
-			if (ok && !met && GetTickCount() - endedAt < 1000) {
-				st.ratio = r;
-				st.px = x;
-				st.py = y;
-				gOrbitEye = eye;
-				gOrbitOn = true;
-				return;
-			}
-			if (ok) {
-				char line[300];
-				snprintf(line, sizeof line, "ended %lu ms after the button: the orbit puts the origin at %.2f %.2f zoom %.4f, ZBrush %.2f %.2f zoom %.4f%s",
-					GetTickCount() - endedAt, x, y, r, st.px, st.py, st.ratio, met ? "" : " (NOT MET: the cells move to ZBrush's)");
-				OrbitLog(line);
-			}
-		}
-		endedAt = 0;
-		o.turning = false;
-		// Still, no button down: the state the next turn starts from. Build
-		// 224 waited for a read to repeat it, but the cells are not laid out
-		// again while nothing moves, so after the first turn every turn
-		// started from the state before the last and found no orbit (the
-		// cells on ZBrush's pan and zoom, snapping on release).
-		if (!gGesture.active) {
-			o.restOk = true;
-			o.restR = st.ratio;
-			o.restX = st.px;
-			o.restY = st.py;
-			o.restEye = eye;
-			memcpy(o.restD, d, sizeof d);
-			o.cx = st.docW * 0.5;
-			o.cy = st.docH * 0.5;
-		}
-		return;
-	}
-	if (!o.turning) {
-		o.turning = true;
-		o.solved = o.logged = false;
-		o.samples.clear();
-	}
-	if (!o.restOk)
-		return;
-	// A pan and zoom ZBrush has written this turn (up to 60 of them). Q is
-	// solved again with each: from 6, the ones off the fit by over 3 units
-	// left out (a read can take x, y and zoom from two of ZBrush's writes) and
-	// it fitted again. Build 221 took 4, one more than Q's three unknowns,
-	// which any read fits, and kept them: 50 px off at the turn's end.
-	const bool fresh = (st.ratio != o.restR || st.px != o.restX || st.py != o.restY) &&
-		(o.samples.empty() || st.ratio != o.samples.back()[0] || st.px != o.samples.back()[1] || st.py != o.samples.back()[2]);
-	if (fresh && o.samples.size() < 60) {
-		o.samples.push_back({st.ratio, st.px, st.py, eye});
-		if (o.samples.size() >= 6) {
-			// From where it was last solved, then from the surface the cells
-			// showed at the turn's start (Q is a point near it: the nose, 30
-			// units from it).
-			double best[3] = {}, bestRms = 1e30;
-			const double* starts[2] = {o.q, gFocusG};
-			for (int s = 0; s < 2; ++s) {
-				if (s == 0 && !o.haveQ)
-					continue;
-				if (s == 1 && !gFocusOk)
-					continue;
-				double q[3] = {starts[s][0], starts[s][1], starts[s][2]}, rms;
-				if (OrbitFit(o, q, rms) && rms < bestRms) {
-					bestRms = rms;
-					memcpy(best, q, sizeof best);
-				}
-			}
-			// Without the reads off the fit, then fitted again on the rest.
-			size_t kept = o.samples.size();
-			std::vector<double> res;
-			if (bestRms < 1e29 && OrbitResiduals(o, best, res)) {
-				std::vector<std::array<double, 4>> all = o.samples, in;
-				for (size_t i = 0; i < all.size(); ++i)
-					if (fabs(res[i]) <= 3)
-						in.push_back(all[i]);
-				kept = in.size();
-				if (kept >= 6 && kept < all.size()) {
-					o.samples = in;
-					double rms;
-					if (OrbitFit(o, best, rms))
-						bestRms = rms;
-					o.samples = all;
-				}
-			}
-			// The samples must spread over more than a turn's first step,
-			// and fit to under a unit, with 6 or more left.
-			double spread = 0;
-			for (const auto& p : o.samples)
-				spread = std::max(spread, hypot(p[1] - o.samples[0][1], p[2] - o.samples[0][2]));
-			o.rms = bestRms;
-			if (bestRms < 1 && kept >= 6 && spread > 30) {
-				memcpy(o.q, best, sizeof o.q);
-				o.haveQ = true;
-				o.solved = OrbitAnchor(o, o.q, o.sx, o.sy, o.m);
-				if (o.solved && !o.logged) {
-					o.logged = true;
-					char line[300];
-					snprintf(line, sizeof line, "about %.1f %.1f %.1f, held at %.2f %.2f size %.4f, from %zu of %zu of ZBrush's pans to %.2f units (eye %.1f at the start, %.1f now)",
-						o.q[0], o.q[1], o.q[2], o.sx, o.sy, o.m, kept, o.samples.size(), o.rms, o.restEye, eye);
-					OrbitLog(line);
-				}
-			}
-		}
-	}
-	double r, x, y;
-	if (o.solved && OrbitCam(o, d, eye, r, x, y)) {
-		st.ratio = r;
-		st.px = x;
-		st.py = y;
-		gOrbitEye = eye;
-		gOrbitOn = true;
-	} else if (o.samples.size() >= 6 && !o.solved) {
-		// Why not, once a turn (the fit's state).
-		static DWORD said = 0;
-		if (GetTickCount() - said > 2000) {
-			said = GetTickCount();
-			char line[200];
-			snprintf(line, sizeof line, "no orbit yet from %zu of ZBrush's pans (best fit %.2f units)", o.samples.size(), o.rms);
-			OrbitLog(line);
-		}
-	}
-}
-
-// Every copy is put in the reference copy's layout before its view is
-// looked up: the views' codes (kViewCodes) were read from a pure rotation
-// copy, and ZBrush's other copies (such as its drawing matrix) may be
-// transposed or have axes flipped. The relation is the one that turns the
-// copy into the reference at both test views. Copies with none are not used.
-static void RotRelate()
-{
-	int ref = -1;
-	for (size_t i = 0; i < gRotCands.size(); ++i)
-		if (gRotCands[i].unit && ref < 0)
-			ref = static_cast<int>(i);
-	if (ref < 0 && !gRotCands.empty())
-		ref = 0;
-	for (RotCand& c : gRotCands) {
-		c.rel = -1;
-		if (ref < 0)
-			continue;
-		const RotCand& r = gRotCands[ref];
-		for (int rel = 0; rel < 128 && c.rel < 0; ++rel) {
-			double a[9], b[9];
-			RotApply(rel, c.m1, a);
-			RotApply(rel, c.m2, b);
-			bool same = true;
-			for (int i = 0; i < 9; ++i)
-				if (fabs(a[i] - r.m1[i]) > 3e-3 || fabs(b[i] - r.m2[i]) > 3e-3)
-					same = false;
-			if (same)
-				c.rel = rel;
-		}
-	}
-	if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-		fprintf(f, "%lu rotation copies:", GetTickCount());
-		for (const RotCand& c : gRotCands)
-			fprintf(f, " [%s %s stride %d relation %d]", c.unit ? "pure" : "scaled", c.isDouble ? "double" : "float", c.stride, c.rel);
-		fprintf(f, "\n");
-		fclose(f);
-	}
-}
-
-// Reads every candidate. Returns the code most of the snapped (axis-aligned)
-// ones hold (every such code on a tie), and whether any changed since the
-// last read (more than rounding). With sinceSettled, only the copies that
-// changed since the view was last looked up count: a copy ZBrush stopped
-// updating would otherwise keep reporting its old view. A lone copy left on
-// an old view does not count either (nav_log: one copy still on Left while
-// eight were on Front showed a Left image loaded on Front).
+// The snapped view's code ({} when turned to no view or unreadable), and
+// whether the rotation changed since the last call. With sinceSettled, a
+// rotation that has not moved since the view was last looked up counts as
+// no view.
 static std::vector<int> RotCodes(bool* changed = nullptr, bool sinceSettled = false)
 {
-	std::vector<int> codes, counts;
-	bool any = false;
-	struct Observed { std::array<double,9> matrix; bool moved, step; };
-	std::vector<Observed> observed;
-	std::vector<uintptr_t> resumed;
-	// The camera turns only while a mouse button is held or in the snap
-	// animation just after: a copy that changes with the buttons up and idle
-	// follows something else (the brush under the cursor) and is dropped. So
-	// is one that changes in a pan or a zoom, which never turn the camera
-	// (build 205: one copy of nine read Front for a frame of an Alt pan in
-	// Right; the view counted as turning for the rest of the drag, and the
-	// pan went into the image's offset, leaving it behind). A copy that
-	// changes in a pan or zoom is not counted then, and is only dropped once
-	// the drag is over if no other copy has come to the same rotation: the
-	// one copy ZBrush updates during a turn was dropped when Alt went down
-	// mid-turn (build 231), and in a drag taken for an Alt pan that ZBrush
-	// turned (build 233, just after PureRef Mode was pressed in the ZPlugin
-	// menu); from then on the cells turned only on release, snapping.
-	const DWORD now = GetTickCount();
-	const bool idle = gButtonsDown == 0 && !gGesture.active && now - gLastButtonAt > 2000 &&
-		static_cast<int>(gRotWatchUntil - now) <= 0;
-	const bool panning = gGesture.active && !gGesture.rotated && (gGesture.mode == kDragMove || gGesture.mode == kDragScale);
-	if (!gGesture.active && GetTickCount() - gDragEndAt > 300)
-		for (size_t ci = 0; ci < gRotCands.size(); ++ci) {
-			if (!gRotCands[ci].panStep)
-				continue;
-			gRotCands[ci].panStep = false;
-			int others = 0, agree = 0;
-			for (size_t cj = 0; cj < gRotCands.size(); ++cj) {
-				if (cj == ci || gRotCands[cj].panStep)
-					continue;
-				++others;
-				bool same = true;
-				for (int i = 0; i < 9; ++i)
-					if (fabs(gRotCands[cj].m[i] - gRotCands[ci].m[i]) > 1e-3)
-						same = false;
-				agree += same;
-			}
-			if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-				fprintf(f, "%lu rotation copy %zu changed in a pan or zoom: %d of %d others agree after it, %s\n", GetTickCount(), ci, agree, others,
-					others && !agree ? "not the camera, dropped" : "kept");
-				fclose(f);
-			}
-			if (others && !agree) {
-				gRotCands.erase(gRotCands.begin() + ci);
-				--ci;
-			} else {
-				// The camera did turn: looked up again as after any turn.
-				resumed.push_back(gRotCands[ci].addr);
-			}
-		}
-	for (size_t ci = 0; ci < gRotCands.size(); ++ci) {
-		RotCand& c = gRotCands[ci];
-		double m[9];
-		if (!RotRead(c, m)) {
-			gRotCands.erase(gRotCands.begin() + ci);
-			--ci;
-			continue;
-		}
-		bool moved = false, step = false;
-		for (int i = 0; i < 9; ++i) {
-			// Changes this small are ZBrush easing the end of a snap: the
-			// view counts as still.
-			if (fabs(m[i] - c.m[i]) > 5e-4)
-				step = true;
-			if (fabs(m[i] - c.settled[i]) > 1e-4)
-				moved = true;
-		}
-		if (step && idle) {
-			if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-				fprintf(f, "%lu rotation copy %zu changed with the mouse buttons up: not the camera, dropped (%zu left)\n", GetTickCount(), ci,
-					gRotCands.size() - 1);
-				fclose(f);
-			}
-			gRotCands.erase(gRotCands.begin() + ci);
-			--ci;
-			continue;
-		}
-		if (step && panning) {
-			c.panStep = true;
-			memcpy(c.m, m, sizeof(m));
-			continue;
-		}
-		if (step) {
-			c.changedAt = GetTickCount();
-			c.changedSinceSettled = true;
-		}
-		memcpy(c.m, m, sizeof(m));
-		if (c.rel < 0)
-			continue;
-		Observed o = {{}, moved || c.changedSinceSettled, step || std::find(resumed.begin(),resumed.end(),c.addr) != resumed.end()};
-		RotApply(c.rel, m, o.matrix.data());
-		observed.push_back(o);
-	}
-	// A changed singleton among several validated copies can be the navigation
-	// head, not the camera (build 237: one reported Front during a Right zoom).
-	// Compare full canonical matrices, not just their snapped-view codes:
-	// three live copies turning together must beat six stale ones at a snap.
-	for (const Observed& o : observed) {
-		int agree = 0;
-		for (const Observed& other : observed) {
-			bool same = true;
-			for (int i=0;i<9;++i) same = same && fabs(o.matrix[i]-other.matrix[i]) < 1e-3;
-			agree += same;
-		}
-		if ((observed.size() > 1 && agree < 2) || (sinceSettled && !o.moved))
-			continue;
-		any = any || o.step;
-		// A copy turned to no view counts too, as -1: build 230 left them
-		// out, and a stray copy that moved onto Front while the eight that
-		// follow the camera turned away from it was the only one counted, so the
-		// view never counted as left, nor snapping back to it as a snap (the
-		// turns' pans stayed in Classic's offset, the image off the model).
-		const int code = std::max(-1, RotCode(o.matrix.data()));
-		const size_t at = std::find(codes.begin(), codes.end(), code) - codes.begin();
-		if (at == codes.size()) {
-			codes.push_back(code);
-			counts.push_back(0);
-		}
-		++counts[at];
-	}
-	// A lock with no readable, related copies is not a lock. In particular,
-	// the last idle/pan rejection used to leave gRotLocked true forever.
-	const bool usable = std::any_of(gRotCands.begin(), gRotCands.end(), [](const RotCand& c) { return c.rel >= 0; });
-	if (gRotLocked && !usable) {
-		gRotLocked = false;
-		gRotSettled = true;
-		gTurnKnown = gTurning = false;
-		gAxesHeldSet = false;
-		gViewAway = true;
-		if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-			fprintf(f, "%lu rotation tracking lost: no usable copies; lock cleared, Overlay will rescan\n", now);
-			fclose(f);
-		}
-		if (gOverlayWnd && !gTesting) {
-			char notice[] = "~JRef: camera rotation tracking was lost. Press Overlay to find the camera again.";
-			RSStatus(notice, 0, nullptr, 0, nullptr, 0, nullptr);
-		}
-		codes.clear(); counts.clear();
-	}
+	double pos[3], sc[3], m[9];
 	if (changed)
-		*changed = any;
-	const int most = counts.empty() ? 0 : *std::max_element(counts.begin(), counts.end());
-	std::vector<int> top;
-	for (size_t i = 0; i < codes.size(); ++i)
-		if (counts[i] == most) {
-			// Most copies on no view: turned away, whatever the rest say.
-			if (codes[i] < 0)
-				return {};
-			top.push_back(codes[i]);
-		}
-	return top;
+		*changed = false;
+	if (!zbn::Camera(pos, sc, m))
+		return {};
+	bool step = false;
+	for (int i = 0; i < 9; ++i)
+		step = step || (gRotHave && fabs(m[i] - gRotLast[i]) > 5e-4);
+	memcpy(gRotLast, m, sizeof gRotLast);
+	gRotHave = true;
+	if (step)
+		gRotMovedSinceSettled = true;
+	if (changed)
+		*changed = step;
+	if (sinceSettled && !gRotMovedSinceSettled)
+		return {};
+	const int code = RotCode(m);
+	return code < 0 ? std::vector<int>() : std::vector<int>{code};
 }
 
+// The snapped view's code now, without touching RotFollow's state.
 static std::vector<int> CurrentRotCodes()
 {
-	return gRotLocked ? RotCodes() : std::vector<int>();
+	double pos[3], sc[3], m[9];
+	if (!gNativeOk || !zbn::Camera(pos, sc, m))
+		return {};
+	const int code = RotCode(m);
+	return code < 0 ? std::vector<int>() : std::vector<int>{code};
 }
 
 static int ViewTickCodes(const std::vector<int>& codes);
 
-// Each overlay frame: when the rotation has changed and then held still for
-// 200 ms (a snap's animation has finished), the view is looked up. Every
-// candidate's matrix is logged then, and every 250 ms while it moves, to
-// show what ZBrush does.
+// Marks the rotation as looked up: later lookups count only after it moves.
+static void RotSettleHere()
+{
+	gRotMovedSinceSettled = false;
+}
+
+// Each worker pass: when the rotation has changed and then held still for
+// 200 ms (a snap's animation has finished), the view is looked up.
 static void RotFollow()
 {
-	gTurnKnown = gRotLocked;
-	if (!gRotLocked) {
-		gTurning = false;
+	if (!gNativeOk)
 		return;
-	}
 	EnterCriticalSection(&gOverlayLock);
 	bool changed = false;
 	const std::vector<int> codes = RotCodes(&changed, true);
-	if (!gRotLocked) {
-		LeaveCriticalSection(&gOverlayLock);
-		return;
-	}
 	const DWORD now = GetTickCount();
-	static DWORD loggedAt = 0;
-	if (changed && now - loggedAt >= 250) {
-		loggedAt = now;
-		if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-			fprintf(f, "%lu rotation moving, dragging %d:", now, gGesture.active ? 1 : 0);
-			for (const RotCand& c : gRotCands) {
-				fprintf(f, " [%d", RotCode(c.m));
-				for (int i = 0; i < 9; ++i)
-					fprintf(f, " %.4f", c.m[i]);
-				fprintf(f, "]");
-			}
-			fprintf(f, "\n");
-			fclose(f);
-		}
-	}
 	static std::vector<int> lastCodes;
 	// After settling, an easing that creeps on (too slowly to count as
 	// moving) can still land on a view: that is looked up too.
-	const bool landed = gRotSettled && !gGesture.active && !codes.empty() && codes != lastCodes;
+	const bool landed = gRotSettled && !Dragging() && !codes.empty() && codes != lastCodes;
 	if (changed) {
 		gRotChangedAt = now;
 		gRotSettled = false;
-		// Remember departure immediately. A turn and snap can both finish
-		// inside the 200 ms settling window; waiting until then lost the
-		// departure and left its translation/scale compensation on the view.
+		// Departure is remembered at once: a turn and snap can both finish
+		// inside the settling time.
 		gViewAway = true;
 	} else if (landed || (!gRotSettled && now - gRotChangedAt >= 200)) {
 		gRotSettled = true;
 		lastCodes = codes;
 		const int result = ViewTickCodes(codes);
-		for (RotCand& c : gRotCands) {
-			memcpy(c.settled, c.m, sizeof(c.m));
-			c.changedSinceSettled = false;
-		}
+		RotSettleHere();
 		if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-			fprintf(f, "%lu rotation settled, %zu snapped copies, result %d:", now, codes.size(), result);
-			for (const RotCand& c : gRotCands) {
-				fprintf(f, " [%d", RotCode(c.m));
-				for (int i = 0; i < 9; ++i)
-					fprintf(f, " %.4f", c.m[i]);
-				fprintf(f, "]");
-			}
+			fprintf(f, "%lu rotation settled on code %d, result %d:", now, codes.empty() ? -1 : codes[0], result);
+			for (int i = 0; i < 9; ++i)
+				fprintf(f, " %.4f", gRotLast[i]);
 			fprintf(f, "\n");
 			fclose(f);
 		}
 	}
-	gTurning = !gRotSettled;
 	LeaveCriticalSection(&gOverlayLock);
 }
 
@@ -10508,207 +4333,503 @@ static int ViewTickCodes(const std::vector<int>& codes)
 	return result;
 }
 
-// One pass of the overlay loop: rebuilds the reference if its layout
-// changed, captures, composites and presents. Returns false when idle.
-static bool OverlayStep(HWND wnd)
+// ---------------------------------------------------------------------------
+// Native display. ZBrush draws its whole interface, the canvas included, into
+// one image (the window image, ZbNative.h) and puts the parts that changed on
+// screen with SetDIBitsToDevice. JRef takes that import's place: each rect
+// ZBrush puts on screen is copied, the reference composited into the copy
+// where ZBrush's canvas shows, and the copy put on screen instead. ZBrush's
+// own image is never changed, so ZBrush draws exactly as it always does.
+//
+// On the canvas, a window pixel is ZBrush's canvas when it equals the shaded
+// document pixel under it (I+280): anything else is a menu, popup, the view
+// gizmo or the cursor drawn over it, and is left as it is in every mode. The
+// canvas there is empty where the depth plane is (at or above D+1064).
+// ---------------------------------------------------------------------------
+typedef int (WINAPI* BlitFn)(HDC, int, int, DWORD, DWORD, int, int, UINT, UINT, const VOID*, const BITMAPINFO*, UINT);
+static BlitFn gRealBlit = nullptr;
+static int gBlitSlots = 0;
+static volatile LONG gBlits = 0, gComposed = 0;
+static RECT gCanvasRect = {0, 0, 0, 0};  // the canvas, ZBrush's client (window image) pixels
+static OverlayState gShown;      // what gRefLayer was built for (ZBrush's UI thread only)
+static bool gShownSet = false;
+static volatile bool gRebuildWanted = false;  // a rebuild waited for the tracking lock
+static Buffer32 gGizmoLayer;     // Adjust Image's handles (premultiplied)
+static std::vector<uint32_t> gBlitOut;
+// Held by the worker while it reads and writes the tracking data (depth,
+// cloud, views), and by a PureRef rebuild, whose panel reads them.
+static CRITICAL_SECTION gTrackLock;
+// Per overlay pixel, as the blit hook last saw it (ZBrush's UI thread): 255
+// the empty canvas, 0 the model, 128 something drawn over the canvas (or
+// not seen yet). The worker copies it into gKeyShare (CopyKeyShare).
+static SRWLOCK gKeyLock = SRWLOCK_INIT;
+static std::vector<unsigned char> gKeyLive;
+static int gKeyLiveW = 0, gKeyLiveH = 0;
+
+// Has ZBrush put the canvas on screen again. ZBrush's window procedure answers
+// WM_ERASEBKGND by blitting its window image (sub_1403FDBF0, ZWin_PaintBlit),
+// so the rect is invalidated with an erase: the blit comes through the hook.
+static void InvalidateCanvas()
 {
-	static OverlayState shown;
-	static bool tested = false;
-	static DWORD fpsStart = 0;
-	static int fpsFrames = 0;
-	ClassifyGesture();
-	// The rotation first: MemFollow holds the image's size while it turns.
-	RotFollow();
-	MemFollow();
-	RefreshUiRects();
-	if (gAdjustUndoKey) {
-		EnterCriticalSection(&gOverlayLock);
-		const LONG key = InterlockedExchange(&gAdjustUndoKey, 0);
-		if (gAdjust && AdjustUndo(key == 2))
-			gRedrawPending = true;
-		LeaveCriticalSection(&gOverlayLock);
+	if (gZBrushWnd && gCanvasRect.right > gCanvasRect.left && gCanvasRect.bottom > gCanvasRect.top)
+		InvalidateRect(gZBrushWnd, &gCanvasRect, TRUE);
+}
+
+// The canvas itself (the model or the empty canvas, nothing of ZBrush's drawn
+// over it) at a screen point, as the blits last showed it.
+static bool CanvasAt(POINT screen)
+{
+	const int x = static_cast<int>(floor(screen.x - gOverlay.screenX)), y = static_cast<int>(floor(screen.y - gOverlay.screenY));
+	AcquireSRWLockShared(&gKeyLock);
+	const bool on = x >= 0 && y >= 0 && x < gKeyLiveW && y < gKeyLiveH && gKeyLive[static_cast<size_t>(y) * gKeyLiveW + x] != 128;
+	ReleaseSRWLockShared(&gKeyLock);
+	return on;
+}
+
+// ZBrush's camera (position, scale, rotation matrix), each blit while the
+// overlay shows (lock held; the test suite calls it directly). Turning
+// (the rotation changing, or changed under 250 ms ago with a button down) and
+// panning must not move or scale the reference: what the position changes by
+// in a turn goes into the offset, and the image keeps its size through turns
+// and pans (OverlayState::fix, HoldScale); zooms scale it.
+static void FollowCamera(const double pos[3], const double sc[3], const double m[9], bool buttons, DWORD now)
+{
+	static double last[9];
+	static bool have = false, panning = false;
+	static DWORD turnedAt = 0;
+	bool step = false;
+	for (int k = 0; k < 9; ++k)
+		step = step || (have && fabs(m[k] - last[k]) > 5e-4);
+	memcpy(last, m, sizeof last);
+	have = true;
+	if (step)
+		turnedAt = now;
+	const bool rotating = step || (buttons && turnedAt && now - turnedAt < 250);
+	gTurning = rotating;
+	if (gAnchorScale <= 0)
+		return;
+	OverlayState& st = gOverlay;
+	const double r = sc[0] / gAnchorScale, px = pos[0], py = pos[1];
+	if (!(r > 0 && r < 1e5 && fabs(px) < 1e6 && fabs(py) < 1e6))
+		return;
+	panning = buttons && !rotating && (panning || px != st.px || py != st.py);
+	HoldScale(gImageScaleHold, rotating || panning, st.ratio, r, st.fix);
+	if (rotating && st.ratio > 0) {
+		st.offX += (px - st.px) / (r * st.fix);
+		st.offY += (py - st.py) / (r * st.fix);
 	}
-	if (gAdjustEscape) {
-		EnterCriticalSection(&gOverlayLock);
-		gAdjustEscape = false;
-		if (gAdjust) {
-			SaveAdjustToView();
-			gAdjust = false;
-			gAdjustDrag = 0;
-			gRedrawPending = true;
-		}
-		LeaveCriticalSection(&gOverlayLock);
-	}
+	st.ratio = r;
+	st.px = px;
+	st.py = py;
+}
+
+static void NativeFollow()
+{
+	double pos[3], sc[3], m[9];
+	if (gTesting)
+		return;
+	gCamOk = zbn::Camera(pos, sc, m);
+	if (gCamOk)
+		FollowCamera(pos, sc, m, Dragging(), GetTickCount());
+}
+
+// What one blit needs from ZBrush, read once for it.
+struct NativeFrame {
+	zbn::ViewMap vm;
+	zbn::Img shaded, depth;
+	float empty = 0;
+	int ox = 0, oy = 0;          // the document's (0, 0), window pixels
+	int ow = 0, oh = 0;          // the overlay (the document at the zoom)
+	int cx0 = 0, cy0 = 0, cx1 = 0, cy1 = 0;  // the canvas showing it, window pixels
+};
+
+static bool NativeFrameNow(NativeFrame& f)
+{
+	if (!zbn::View(f.vm) || !zbn::Shaded(f.shaded) || !zbn::Depth(f.depth))
+		return false;
+	if (f.shaded.w != f.depth.w || f.shaded.h != f.depth.h || fabs(f.shaded.w - f.vm.docW) > 0.5 || fabs(f.shaded.h - f.vm.docH) > 0.5)
+		return false;
+	f.empty = zbn::EmptyDepth();
+	f.ox = static_cast<int>(floor(f.vm.ox + 0.5));
+	f.oy = static_cast<int>(floor(f.vm.oy + 0.5));
+	f.ow = static_cast<int>(f.vm.docW * f.vm.zoom + 0.5);
+	f.oh = static_cast<int>(f.vm.docH * f.vm.zoom + 0.5);
+	f.cx0 = std::max(f.vm.vx0, f.ox);
+	f.cy0 = std::max(f.vm.vy0, f.oy);
+	f.cx1 = std::min(f.vm.vx1, f.ox + f.ow);
+	f.cy1 = std::min(f.vm.vy1, f.oy + f.oh);
+	return f.cx1 > f.cx0 && f.cy1 > f.cy0 && f.ow > 0 && f.oh > 0;
+}
+
+static bool SameLayout(const OverlayState& a, const OverlayState& b)
+{
+	return a.ratio == b.ratio && a.px == b.px && a.py == b.py && a.ax == b.ax && a.ay == b.ay && a.offX == b.offX && a.offY == b.offY &&
+		a.imgSX == b.imgSX && a.imgSY == b.imgSY && a.imgX == b.imgX && a.imgY == b.imgY && a.imgRot == b.imgRot && a.fix == b.fix &&
+		a.alpha == b.alpha && a.pixelsPerDoc == b.pixelsPerDoc && a.docW == b.docW && a.docH == b.docH;
+}
+
+// Brings the layout up to date for a blit (ZBrush's UI thread): the frame's
+// placement, the camera, and the reference layer when any of it changed.
+// False when there is nothing to show.
+static bool NativeLayout(const NativeFrame& f, OverlayState& st)
+{
+	POINT org = {f.ox, f.oy};
+	if (gZBrushWnd)
+		ClientToScreen(gZBrushWnd, &org);
 	EnterCriticalSection(&gOverlayLock);
-	const OverlayState st = gOverlay;
+	OverlayState& o = gOverlay;
+	o.screenX = org.x;
+	o.screenY = org.y;
+	o.pixelsPerDoc = f.vm.zoom;
+	o.docW = f.vm.docW;
+	o.docH = f.vm.docH;
+	gViewX0 = f.cx0 - f.ox;
+	gViewY0 = f.cy0 - f.oy;
+	gViewX1 = f.cx1 - f.ox;
+	gViewY1 = f.cy1 - f.oy;
+	gCanvasRect = {f.cx0, f.cy0, f.cx1, f.cy1};
+	NativeFollow();
+	st = o;
 	const bool redraw = gRedrawPending;
 	gRedrawPending = false;
 	LeaveCriticalSection(&gOverlayLock);
-	if (!st.visible) {
-		if (IsWindowVisible(wnd))
-			ShowWindow(wnd, SW_HIDE);
-		tested = false;
+	if (!st.visible)
 		return false;
+	if (!redraw && !gRebuildWanted && gShownSet && SameLayout(st, gShown) && gRefLayer.w == f.ow && gRefLayer.h == f.oh)
+		return true;
+	// PureRef's panel reads the tracking data: built when the worker is not
+	// in the middle of changing it, else the worker asks again once it is out.
+	const bool needsTrack = gMode == 1;
+	if (needsTrack && !TryEnterCriticalSection(&gTrackLock)) {
+		gRebuildWanted = true;
+		return gShownSet && gRefLayer.w == f.ow && gRefLayer.h == f.oh;
 	}
-	const bool layoutChanged = redraw || st.ratio != shown.ratio || st.px != shown.px || st.py != shown.py ||
-		st.ax != shown.ax || st.ay != shown.ay || st.offX != shown.offX || st.offY != shown.offY ||
-		st.imgSX != shown.imgSX || st.imgSY != shown.imgSY || st.imgX != shown.imgX || st.imgY != shown.imgY || st.imgRot != shown.imgRot ||
-		st.fix != shown.fix || st.alpha != shown.alpha || st.screenX != shown.screenX ||
-		st.screenY != shown.screenY || st.pixelsPerDoc != shown.pixelsPerDoc;
-	if (layoutChanged) {
-		if (st.screenX != shown.screenX || st.screenY != shown.screenY || st.pixelsPerDoc != shown.pixelsPerDoc) {
-			// The overlay moved (recalibrated): it may be on another monitor.
-			gDup.Release();
-			gDup.failed = false;
-			gViewFixed = gCalVX1 > gCalVX0 && gCalVY1 > gCalVY0;
-			gViewX0 = gCalVX0;
-			gViewY0 = gCalVY0;
-			gViewX1 = gCalVX1;
-			gViewY1 = gCalVY1;
-			gRowBg.clear();
-			gGizmoBottom = 0;
-		}
-		LARGE_INTEGER b0, b1, bf;
-		QueryPerformanceCounter(&b0);
-		if (!BuildRefLayer(st)) {
-			ShowWindow(wnd, SW_HIDE);
-			return false;
-		}
-		QueryPerformanceCounter(&b1);
-		QueryPerformanceFrequency(&bf);
-		gStageMs[2] = 1000.0 * (b1.QuadPart - b0.QuadPart) / bf.QuadPart;
-		shown = st;
-	} else {
-		gStageMs[2] = 0;
-	}
-	if (gKeyState == 1 && !tested && !gUseWgc) {
-		tested = true;
-		if (!ExclusionWorks(wnd, st)) {
-			gKeyState = -1;
-			BuildRefLayer(st);  // drawn by the CPU now (the GPU drew it only to composite)
-		}
-	}
-	if (gKeyState != 1) {
-		if (layoutChanged)
-			Present(wnd, st, gRefLayer, static_cast<BYTE>(255));
+	gRebuildWanted = false;
+	const bool built = BuildRefLayer(st);
+	if (needsTrack)
+		LeaveCriticalSection(&gTrackLock);
+	if (!built)
 		return false;
+	gGizmoLayer.Free();
+	if (gAdjust && gMode == 0 && gGizmoLayer.Resize(f.ow, f.oh)) {
+		memset(gGizmoLayer.bits, 0, static_cast<size_t>(f.ow) * f.oh * 4);
+		std::vector<DrawOp> on;
+		DrawGizmo(st, f.ow, f.oh, on);
+		RunOps(gGizmoLayer, on);
 	}
-	const bool aside = UpdatePanelAside(st);
-	const bool changed = Capture(st);
-	if (changed || layoutChanged || aside) {
-		Composite(wnd, st);
-		gLastFrameAt = GetTickCount();
-		++fpsFrames;
-		const DWORD now = GetTickCount();
-		if (now - fpsStart >= 1000) {
-			gFps = fpsFrames * 1000.0 / (now - fpsStart);
-			fpsStart = now;
-			fpsFrames = 0;
-		}
-	}
-	ViewJobStep(st);
-	ViewRefreshStep(st);
-	DepthStep(st);
-	DepthMapStep(st);
+	gShown = st;
+	gShownSet = true;
+	// The rest of the canvas shows the old layout until ZBrush puts it on
+	// screen again.
+	InvalidateCanvas();
 	return true;
 }
 
-static LRESULT CALLBACK OverlayProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
+static inline uint32_t Over(uint32_t top, uint32_t under)
+{
+	const unsigned a = top >> 24;
+	if (a == 255)
+		return top | 0xFF000000u;
+	if (!a)
+		return under;
+	const unsigned k = 255 - a;
+	uint32_t o = 0xFF000000u;
+	for (int s = 0; s < 24; s += 8) {
+		const unsigned v = (top >> s & 255) + ((under >> s & 255) * k + 127) / 255;
+		o |= (v > 255 ? 255 : v) << s;
+	}
+	return o;
+}
+
+// Composites rows of the window image (src, window pixels from wx0, wy0) into
+// dst, and records what each canvas pixel is in gKeyLive.
+static void ComposeRows(const unsigned char* src, int srcStride, int wx0, int wy0, int cols, int rows, uint32_t* dst,
+	const NativeFrame& f, const OverlayState& st)
+{
+	const int x0 = std::max(wx0, f.cx0), x1 = std::min(wx0 + cols, f.cx1);
+	const int y0 = std::max(wy0, f.cy0), y1 = std::min(wy0 + rows, f.cy1);
+	const bool exact = fabs(f.vm.zoom - 1) < 1e-6;
+	const bool loose = f.vm.zoom < 1;  // averaged down: within a few levels
+	const double inv = 1 / f.vm.zoom;
+	const uint32_t* ref = reinterpret_cast<const uint32_t*>(gRefLayer.bits);
+	const uint32_t* giz = gGizmoLayer.bits && gGizmoLayer.w == f.ow && gGizmoLayer.h == f.oh ? reinterpret_cast<const uint32_t*>(gGizmoLayer.bits) : nullptr;
+	const int m = (100 - gModelOpacity) * 256 / 100;
+	int px = 0, py = 0, pw = 0, ph = 0;
+	PanelRect(f.ow, f.oh, px, py, pw, ph);
+	POINT cur;
+	GetCursorPos(&cur);
+	const double cxo = cur.x - st.screenX, cyo = cur.y - st.screenY;
+	const bool hover = gMode == 1 && cxo >= px && cxo < px + pw && cyo >= py && cyo < py + ph;
+	AcquireSRWLockExclusive(&gKeyLock);
+	if (gKeyLiveW != f.ow || gKeyLiveH != f.oh) {
+		gKeyLive.assign(static_cast<size_t>(f.ow) * f.oh, 128);
+		gKeyLiveW = f.ow;
+		gKeyLiveH = f.oh;
+	}
+	std::vector<int> dxOf(std::max(0, x1 - x0));
+	for (int x = x0; x < x1; ++x)
+		dxOf[x - x0] = std::min(f.shaded.w - 1, std::max(0, static_cast<int>(floor((x + 0.5 - f.vm.ox) * inv))));
+	ParallelRows(0, rows, [&](int ja, int jb) {
+	for (int j = ja; j < jb; ++j) {
+		const uint32_t* s = reinterpret_cast<const uint32_t*>(src + static_cast<size_t>(j) * srcStride);
+		uint32_t* d = dst + static_cast<size_t>(j) * cols;
+		memcpy(d, s, static_cast<size_t>(cols) * 4);
+		const int y = wy0 + j;
+		if (y < y0 || y >= y1)
+			continue;
+		const int dy = std::min(f.shaded.h - 1, std::max(0, static_cast<int>(floor((y + 0.5 - f.vm.oy) * inv))));
+		const uint32_t* sh = f.shaded.Row32(dy);
+		const float* z = f.depth.Row(dy);
+		const int yo = y - f.oy;
+		const uint32_t* refRow = ref + static_cast<size_t>(yo) * f.ow;
+		unsigned char* key = &gKeyLive[static_cast<size_t>(yo) * f.ow];
+		const bool panelRow = gMode == 1 && yo >= py && yo < py + ph;
+		for (int x = x0; x < x1; ++x) {
+			const int dx = dxOf[x - x0];
+			const uint32_t w = s[x - wx0], c = sh[dx];
+			bool canvas = ((w ^ c) & 0xFFFFFFu) == 0;
+			if (!canvas && !exact && loose) {
+				int most = 0;
+				for (int k = 0; k < 24; k += 8)
+					most = std::max(most, abs(static_cast<int>(w >> k & 255) - static_cast<int>(c >> k & 255)));
+				canvas = most <= 40;
+			}
+			const int xo = x - f.ox;
+			const unsigned char kind = !canvas ? 128 : z[dx] >= f.empty ? 255 : 0;
+			key[xo] = kind;
+			if (kind == 128)
+				continue;
+			uint32_t& out = d[x - wx0];
+			const uint32_t rf = refRow[xo];
+			if (gMode == 1) {
+				if (panelRow && xo >= px && xo < px + pw) {
+					if (!hover) {
+						out = rf | 0xFF000000u;
+					} else {
+						const unsigned a = 102;
+						const uint32_t p = a << 24 | ((rf >> 16 & 255) * a / 255) << 16 | ((rf >> 8 & 255) * a / 255) << 8 | (rf & 255) * a / 255;
+						out = Over(p, w);
+					}
+				} else if (kind == 255) {
+					out = Over(rf, w);
+				}
+			} else if (kind == 255) {
+				out = Over(rf, w);
+			} else if (m > 0 && (rf >> 24)) {
+				// Model Opacity: the reference through the model, as Image Plane
+				// shows it. ref is premultiplied: rf - c * a is a * (reference - model).
+				const int a = static_cast<int>(rf >> 24);
+				uint32_t o = 0xFF000000u;
+				for (int k = 0; k < 24; k += 8) {
+					const int cv = static_cast<int>(w >> k & 255), rv = static_cast<int>(rf >> k & 255);
+					const int v = cv + (rv - cv * a / 255) * m / 256;
+					o |= static_cast<uint32_t>(v < 0 ? 0 : v > 255 ? 255 : v) << k;
+				}
+				out = o;
+			}
+			if (giz)
+				out = Over(giz[static_cast<size_t>(yo) * f.ow + xo], out);
+		}
+	}
+	});
+	ReleaseSRWLockExclusive(&gKeyLock);
+}
+
+static bool NativeCompose(HDC dc, int xd, int yd, DWORD w, DWORD h, int xs, int ys, UINT start, UINT lines, const VOID* bits,
+	const BITMAPINFO* bmi, UINT use, int& result)
+{
+	if (!bmi)
+		return false;
+	const BITMAPINFOHEADER& bh = bmi->bmiHeader;
+	if (!bits || bh.biBitCount != 32 || bh.biCompression != BI_RGB || bh.biHeight >= 0 || xs || ys || start || use != DIB_RGB_COLORS || !w || !lines)
+		return false;
+	zbn::Img win;
+	if (!zbn::Window(win) || win.stride != bh.biWidth * 4)
+		return false;
+	const uintptr_t at = reinterpret_cast<uintptr_t>(bits), base = reinterpret_cast<uintptr_t>(win.px);
+	if (at < base || at - base >= static_cast<size_t>(win.stride) * win.h || (at - base) % 4)
+		return false;
+	const int wy0 = static_cast<int>((at - base) / win.stride), wx0 = static_cast<int>((at - base) % win.stride / 4);
+	const int cols = std::min(static_cast<int>(w), win.w - wx0);
+	const int rows = std::min(std::min(static_cast<int>(lines), static_cast<int>(h)), std::min(static_cast<int>(-bh.biHeight), win.h - wy0));
+	if (cols <= 0 || rows <= 0)
+		return false;
+	NativeFrame f;
+	if (!NativeFrameNow(f) || wx0 >= f.cx1 || wx0 + cols <= f.cx0 || wy0 >= f.cy1 || wy0 + rows <= f.cy0)
+		return false;
+	OverlayState st;
+	if (!NativeLayout(f, st))
+		return false;
+	gBlitOut.resize(static_cast<size_t>(cols) * rows);
+	ComposeRows(static_cast<const unsigned char*>(bits), win.stride, wx0, wy0, cols, rows, gBlitOut.data(), f, st);
+	BITMAPINFO bi = *bmi;
+	bi.bmiHeader.biWidth = cols;
+	bi.bmiHeader.biHeight = -rows;
+	bi.bmiHeader.biSizeImage = 0;
+	result = gRealBlit(dc, xd, yd, cols, rows, 0, 0, 0, rows, gBlitOut.data(), &bi, use);
+	InterlockedIncrement(&gComposed);
+	gLastFrameAt = GetTickCount();
+	return true;
+}
+
+// A fault reading ZBrush's objects (a layout this build does not know) turns
+// the overlay off instead of taking ZBrush down.
+static bool SafeCompose(HDC dc, int xd, int yd, DWORD w, DWORD h, int xs, int ys, UINT start, UINT lines, const VOID* bits,
+	const BITMAPINFO* bmi, UINT use, int& result)
+{
+	__try {
+		return NativeCompose(dc, xd, yd, w, h, xs, ys, start, lines, bits, bmi, use, result);
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		gNativeOk = false;
+		return false;
+	}
+}
+
+static int WINAPI NativeBlit(HDC dc, int xd, int yd, DWORD w, DWORD h, int xs, int ys, UINT start, UINT lines, const VOID* bits,
+	const BITMAPINFO* bmi, UINT use)
+{
+	InterlockedIncrement(&gBlits);
+	int result = 0;
+	if (gNativeOk && gOverlay.visible && SafeCompose(dc, xd, yd, w, h, xs, ys, start, lines, bits, bmi, use, result))
+		return result;
+	if (!gNativeOk && gOverlay.visible) {
+		gOverlay.visible = false;
+		if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
+			fprintf(f, "%lu overlay off: a fault reading ZBrush's display\n", GetTickCount());
+			fclose(f);
+		}
+	}
+	return gRealBlit(dc, xd, yd, w, h, xs, ys, start, lines, bits, bmi, use);
+}
+
+// The worker's copy of what the blits saw (gKeyShare: 255 background, 0 the
+// model, 128 neither), and how much of each.
+static void CopyKeyShare()
+{
+	AcquireSRWLockShared(&gKeyLock);
+	gKeyShare = gKeyLive;
+	gKeyW = gKeyLiveW;
+	gKeyH = gKeyLiveH;
+	ReleaseSRWLockShared(&gKeyLock);
+	size_t bg = 0, model = 0;
+	for (unsigned char k : gKeyShare) {
+		bg += k == 255;
+		model += k == 0;
+	}
+	gMagentaShare = gKeyShare.empty() ? 0 : 100.0 * bg / gKeyShare.size();
+	gModelPixels = static_cast<double>(model);
+}
+
+// gDepth from ZBrush's depth plane (I+272): 32-bit floats, one per document
+// pixel; empty pixels hold the empty value (35840 in ZBrush 2023).
+static void NativeDepth()
+{
+	zbn::Img z;
+	if (!zbn::Depth(z)) {
+		gDepth.ok = false;
+		return;
+	}
+	const float empty = zbn::EmptyDepth();
+	float corner = z.Row(0)[0];
+	gDepth.ok = true;
+	gDepth.base = reinterpret_cast<uintptr_t>(z.px);
+	gDepth.image = z.obj;
+	gDepth.scale = 1;
+	gDepth.pitch = z.stride;
+	gDepth.stride = 4;
+	gDepth.type = 0;
+	gDepth.w = z.w;
+	gDepth.h = z.h;
+	gDepth.bg = corner >= empty ? corner : 35840.0;
+}
+
+static LRESULT CALLBACK WorkerProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
 {
 	switch (msg) {
 	case WM_RS_AUTOFIT:
-		// Capture buffers belong to this thread. Never sample them from the
-		// ZScript/UI thread while Capture or DepthMapStep is updating them.
 		try { return AutoFitOnOverlay(); } catch (...) { return -8; }
 	case WM_RS_REDRAW:
 		EnterCriticalSection(&gOverlayLock);
 		gRedrawPending = true;
 		LeaveCriticalSection(&gOverlayLock);
-		if (!gOverlay.visible || gKeyState != 1)
-			OverlayStep(wnd);
-		return 0;
-	case WM_RS_CLOSE:
-		DestroyWindow(wnd);
-		return 0;
-	case WM_NCHITTEST:
-		return HTTRANSPARENT;
-	case WM_MOUSEACTIVATE:
-		return MA_NOACTIVATE;
-	case WM_DESTROY:
-		// Not when the GPU's window is swapped for the CPU's (OverlayThread).
-		if (wnd != gOverlayWnd)
-			return 0;
-		gOverlayWnd = nullptr;
-		PostQuitMessage(0);
+		InvalidateCanvas();
 		return 0;
 	}
 	return DefWindowProcW(wnd, msg, wp, lp);
 }
 
-static DWORD WINAPI OverlayThread(LPVOID ready)
+// The worker: what is too slow for ZBrush's UI thread (looking views up,
+// matching silhouettes, the depth cloud, Auto Fit), every 30 ms. Messages
+// come to a message-only window.
+static DWORD WINAPI WorkerThread(LPVOID ready)
 {
-	// The overlay window is placed in physical pixels, like the calibration.
-	NoteOwnStack(0);
-	PhysicalPixels physical;
 	StartGdiplus();
 	WNDCLASSW wc = {};
-	wc.lpfnWndProc = OverlayProc;
+	wc.lpfnWndProc = WorkerProc;
 	wc.hInstance = GetModuleHandleW(nullptr);
-	wc.lpszClassName = L"ReferenceScalerOverlay";
+	wc.lpszClassName = L"JRefWorker";
 	RegisterClassW(&wc);
-	HWND owner = nullptr;
-	EnumWindows(FindZBrushWindow, reinterpret_cast<LPARAM>(&owner));
-	// The GPU's window first: no bitmap of its own (DirectComposition shows
-	// its frames), layered and transparent so clicks go through to ZBrush.
-	gOverlayWnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-		wc.lpszClassName, L"JRef", WS_POPUP, 0, 0, 1, 1, owner, nullptr, wc.hInstance, nullptr);
-	if (gOverlayWnd)
-		SetLayeredWindowAttributes(gOverlayWnd, 0, 255, LWA_ALPHA);
-	// Capturing ZBrush's window sees what is underneath the overlay, and
-	// screenshots still show the overlay. Without it, WDA_EXCLUDEFROMCAPTURE
-	// (Windows 10 2004 and later) hides the overlay from screen capture, its
-	// own included.
-#ifdef RS_TEST_HIDE_CAPTURE
-	gKeyState = 1;
-#else
-	gUseWgc = gOverlayWnd && owner && gWgc.Init(owner);
-	const bool gpu = gOverlayWnd && gGpu.Init(gOverlayWnd, gUseWgc ? gWgc.device : nullptr) && gGpu.SelfTest(owner);
-	if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-		fprintf(f, "%lu overlay drawn by the %s%s%s\n", GetTickCount(), gpu ? "GPU" : "CPU (layered window)",
-			gpu ? (gUseWgc ? ", on the window capture's device" : ", on its own device") : ": ",
-			gpu ? "" : (gGpu.why.empty() ? "no window" : gGpu.why.c_str()));
-		fclose(f);
-	}
-	if (!gpu && gOverlayWnd) {
-		// The CPU's layered window instead (UpdateLayeredWindow needs the
-		// bitmap the GPU's window has not got).
-		const HWND old = gOverlayWnd;
-		gOverlayWnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-			wc.lpszClassName, L"JRef", WS_POPUP, 0, 0, 1, 1, owner, nullptr, wc.hInstance, nullptr);
-		DestroyWindow(old);
-	}
-	gKeyState = gUseWgc || (gOverlayWnd && SetWindowDisplayAffinity(gOverlayWnd, 0x11)) ? 1 : 0;
-#endif
-	if (gOverlayWnd) {
-		LoadNav();
-		CloseHandle(CreateThread(nullptr, 0, HookThread, nullptr, 0, nullptr));
-	}
+	gOverlayWnd = CreateWindowExW(0, wc.lpszClassName, L"JRef", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
 	SetEvent(static_cast<HANDLE>(ready));
-	// Messages first, then a frame; frames pace themselves on the desktop
-	// (Capture waits for the next one), and an idle overlay just waits.
-	HWND wnd = gOverlayWnd;
+	DWORD fpsAt = GetTickCount();
+	LONG fpsFrom = gComposed;
 	MSG msg;
 	for (;;) {
 		while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-			if (msg.message == WM_QUIT) {
-				gOverlayThreadId = 0;
+			if (msg.message == WM_QUIT)
 				return 0;
-			}
 			TranslateMessage(&msg);
 			DispatchMessageW(&msg);
 		}
-		if (!gOverlayWnd || !OverlayStep(wnd))
-			MsgWaitForMultipleObjects(0, nullptr, FALSE, 50, QS_ALLINPUT);
+		if (gAdjustUndoKey) {
+			EnterCriticalSection(&gOverlayLock);
+			const LONG key = InterlockedExchange(&gAdjustUndoKey, 0);
+			if (gAdjust && AdjustUndo(key == 2))
+				gRedrawPending = true;
+			LeaveCriticalSection(&gOverlayLock);
+			InvalidateCanvas();
+		}
+		if (gAdjustEscape) {
+			EnterCriticalSection(&gOverlayLock);
+			gAdjustEscape = false;
+			if (gAdjust) {
+				SaveAdjustToView();
+				gAdjust = false;
+				gAdjustDrag = 0;
+				gRedrawPending = true;
+			}
+			LeaveCriticalSection(&gOverlayLock);
+			InvalidateCanvas();
+		}
+		EnterCriticalSection(&gOverlayLock);
+		const OverlayState st = gOverlay;
+		LeaveCriticalSection(&gOverlayLock);
+		if (st.visible) {
+			CopyKeyShare();
+			EnterCriticalSection(&gTrackLock);
+			RotFollow();
+			NativeDepth();
+			ViewJobStep(st);
+			ViewRefreshStep(st);
+			DepthMapStep(st);
+			LeaveCriticalSection(&gTrackLock);
+			// A layout these changed (a view snapped to, a frame for the
+			// cells) shows once ZBrush puts the canvas on screen again: asked
+			// for here, as ZBrush may be idle.
+			EnterCriticalSection(&gOverlayLock);
+			const bool pending = gRedrawPending;
+			LeaveCriticalSection(&gOverlayLock);
+			if (pending || gRebuildWanted)
+				InvalidateCanvas();
+		}
+		const DWORD now = GetTickCount();
+		if (now - fpsAt >= 1000) {
+			const LONG n = gComposed;
+			gFps = (n - fpsFrom) * 1000.0 / (now - fpsAt);
+			fpsFrom = n;
+			fpsAt = now;
+		}
+		MsgWaitForMultipleObjects(0, nullptr, FALSE, 30, QS_ALLINPUT);
 	}
 }
 
@@ -10716,798 +4837,124 @@ static void EnsureLock()
 {
 	if (!gOverlayLockReady) {
 		InitializeCriticalSection(&gOverlayLock);
+		InitializeCriticalSection(&gTrackLock);
 		gOverlayLockReady = true;
 	}
 }
 
-// Starts the overlay thread once and keeps the DLL loaded for it.
+// Once a session: finds ZBrush's internals, replaces its blit, starts the
+// worker and the input hooks, and keeps the DLL loaded for them. False (and
+// the reason logged) when this ZBrush is not one JRef knows.
 static bool EnsureOverlay()
 {
 	EnsureLock();
 	if (gOverlayWnd)
-		return true;
-	HMODULE self = nullptr;
-	GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-		reinterpret_cast<LPCWSTR>(&EnsureOverlay), &self);
-	HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-	HANDLE thread = CreateThread(nullptr, 0, OverlayThread, ready, 0, &gOverlayThreadId);
-	if (!thread) {
-		CloseHandle(ready);
+		return gNativeOk;
+	static bool tried = false;
+	if (tried)
 		return false;
+	tried = true;
+	HMODULE self = nullptr;
+	GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(&EnsureOverlay), &self);
+	const DWORD t0 = GetTickCount();
+	const bool found = zbn::Resolve();
+	gRealBlit = reinterpret_cast<BlitFn>(GetProcAddress(GetModuleHandleW(L"gdi32.dll"), "SetDIBitsToDevice"));
+	if (found && gRealBlit)
+		gBlitSlots = zbn::HookImport(reinterpret_cast<void*>(gRealBlit), reinterpret_cast<void*>(&NativeBlit));
+	EnumWindows(FindZBrushWindow, reinterpret_cast<LPARAM>(&gZBrushWnd));
+	gNativeOk = found && gBlitSlots > 0 && gZBrushWnd;
+	if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
+		fprintf(f, "%lu native: %s; document global %p, window image global %p, projection %p, blit slots replaced %d, ZBrush window %p, %lu ms\n",
+			GetTickCount(), gNativeOk ? "ready" : found ? "found, but the blit or window is missing" : zbn::S().why.c_str(),
+			reinterpret_cast<void*>(zbn::S().docGlobal), reinterpret_cast<void*>(zbn::S().winGlobal), reinterpret_cast<void*>(zbn::S().projGlobal),
+			gBlitSlots, reinterpret_cast<void*>(gZBrushWnd), GetTickCount() - t0);
+		fclose(f);
 	}
-	WaitForSingleObject(ready, 5000);
+	if (!gNativeOk)
+		return false;
+	HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+	HANDLE thread = CreateThread(nullptr, 0, WorkerThread, ready, 0, &gOverlayThreadId);
+	if (thread) {
+		WaitForSingleObject(ready, 5000);
+		CloseHandle(thread);
+	}
 	CloseHandle(ready);
-	CloseHandle(thread);
+	CloseHandle(CreateThread(nullptr, 0, HookThread, nullptr, 0, nullptr));
 	return gOverlayWnd != nullptr;
 }
 
-// ---------------------------------------------------------------------------
-// Canvas calibration: finds where the document is on screen by matching the
-// last rendered frame (frame0.png, which is what the canvas shows behind the
-// model) against a capture of ZBrush's window. This needs no knowledge of
-// ZBrush's layout, canvas zoom or Windows display scaling.
-// ---------------------------------------------------------------------------
-
-static bool LoadRgb(const std::wstring& path, Rgb& out)
-{
-	StartGdiplus();
-	Gdiplus::Bitmap* bmp = Gdiplus::Bitmap::FromFile(path.c_str());
-	bool ok = false;
-	if (bmp && bmp->GetLastStatus() == Gdiplus::Ok && bmp->GetWidth() > 0) {
-		Gdiplus::Rect r(0, 0, bmp->GetWidth(), bmp->GetHeight());
-		Gdiplus::BitmapData data;
-		if (bmp->LockBits(&r, Gdiplus::ImageLockModeRead, PixelFormat24bppRGB, &data) == Gdiplus::Ok) {
-			out.w = r.Width;
-			out.h = r.Height;
-			out.px.resize(static_cast<size_t>(out.w) * out.h * 3);
-			for (int y = 0; y < out.h; ++y)
-				memcpy(&out.px[static_cast<size_t>(y) * out.w * 3], static_cast<BYTE*>(data.Scan0) + y * data.Stride, out.w * 3);
-			bmp->UnlockBits(&data);
-			ok = true;
-		}
-	}
-	delete bmp;
-	return ok;
-}
-
-static bool CaptureScreen(const RECT& r, Rgb& out)
-{
-	const int w = r.right - r.left, h = r.bottom - r.top;
-	if (w < 16 || h < 16)
-		return false;
-	BITMAPINFO bi = {};
-	bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
-	bi.bmiHeader.biWidth = w;
-	bi.bmiHeader.biHeight = -h;
-	bi.bmiHeader.biPlanes = 1;
-	bi.bmiHeader.biBitCount = 32;
-	bi.bmiHeader.biCompression = BI_RGB;
-	void* bits = nullptr;
-	HDC screen = GetDC(nullptr);
-	HDC mem = CreateCompatibleDC(screen);
-	HBITMAP dib = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-	HGDIOBJ old = SelectObject(mem, dib);
-	const bool ok = BitBlt(mem, 0, 0, w, h, screen, r.left, r.top, SRCCOPY) != 0;
-	GdiFlush();
-	if (ok) {
-		out.w = w;
-		out.h = h;
-		out.px.resize(static_cast<size_t>(w) * h * 3);
-		const unsigned char* src = static_cast<const unsigned char*>(bits);
-		for (size_t i = 0, n = static_cast<size_t>(w) * h; i < n; ++i) {
-			out.px[i * 3] = src[i * 4];
-			out.px[i * 3 + 1] = src[i * 4 + 1];
-			out.px[i * 3 + 2] = src[i * 4 + 2];
-		}
-	}
-	SelectObject(mem, old);
-	DeleteObject(dib);
-	DeleteDC(mem);
-	ReleaseDC(nullptr, screen);
-	return ok;
-}
-
-// Box-averages img into blocks of size d.
-static Rgb Shrink(const Rgb& img, int d)
-{
-	Rgb out;
-	out.w = img.w / d;
-	out.h = img.h / d;
-	out.px.resize(static_cast<size_t>(out.w) * out.h * 3);
-	for (int y = 0; y < out.h; ++y)
-		for (int x = 0; x < out.w; ++x)
-			for (int c = 0; c < 3; ++c) {
-				int sum = 0;
-				for (int j = 0; j < d; ++j)
-					for (int i = 0; i < d; ++i)
-						sum += img.at(x * d + i, y * d + j)[c];
-				out.px[(static_cast<size_t>(y) * out.w + x) * 3 + c] = static_cast<unsigned char>(sum / (d * d));
-			}
-	return out;
-}
-
-// Average colour of the frame over a square of the given radius around (x, y).
-static void FrameColor(const Rgb& f, double x, double y, double radius, int out[3])
-{
-	const int r = static_cast<int>(radius);
-	const int cx = static_cast<int>(x), cy = static_cast<int>(y);
-	int sum[3] = {0, 0, 0}, n = 0;
-	for (int j = cy - r; j <= cy + r; ++j) {
-		if (j < 0 || j >= f.h)
-			continue;
-		for (int i = cx - r; i <= cx + r; ++i) {
-			if (i < 0 || i >= f.w)
-				continue;
-			const unsigned char* p = f.at(i, j);
-			sum[0] += p[0];
-			sum[1] += p[1];
-			sum[2] += p[2];
-			++n;
-		}
-	}
-	for (int c = 0; c < 3; ++c)
-		out[c] = n ? sum[c] / n : 0;
-}
-
-struct Sample {
-	double fx, fy;  // frame position (pixel centre)
-};
-
-// Luminance of a B, G, R pixel.
-static int Lum(const unsigned char* p)
-{
-	return (p[0] + p[1] * 5 + p[2] * 2) / 8;
-}
-
-// Correlation between the frame's sample luminances and the screen image at
-// the same points, for the document placed at (ox, oy) in img pixels with k
-// img pixels per document pixel. Correlation ignores brightness and contrast
-// changes in how ZBrush displays the canvas. Returns -1 if under 15% of the
-// samples land on the image (the canvas can extend past the window).
-static double Score(const Rgb& img, const std::vector<Sample>& samples, const std::vector<int>& lums,
-	double ox, double oy, double k, int* inBounds = nullptr)
-{
-	double sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0;
-	int n = 0;
-	for (size_t i = 0; i < samples.size(); ++i) {
-		const int x = static_cast<int>(floor(ox + k * samples[i].fx));
-		const int y = static_cast<int>(floor(oy + k * samples[i].fy));
-		if (x < 0 || y < 0 || x >= img.w || y >= img.h)
-			continue;
-		const double va = lums[i], vb = Lum(img.at(x, y));
-		sa += va;
-		sb += vb;
-		saa += va * va;
-		sbb += vb * vb;
-		sab += va * vb;
-		++n;
-	}
-	if (n < 40 || n < samples.size() * 0.15)
-		return -1;
-	const double cov = sab - sa * sb / n, va = saa - sa * sa / n, vb = sbb - sb * sb / n;
-	if (va <= 0 || vb <= 0)
-		return -1;
-	if (inBounds)
-		*inBounds = n;
-	return cov / sqrt(va * vb);
-}
-
-// Ranks placements by how unlikely their correlation is by chance, so a
-// placement with few samples on screen (canvas zoomed past the window) only
-// wins with a strong correlation.
-static double Significance(double corr, int n)
-{
-	return corr * sqrt(static_cast<double>(n));
-}
-
-static void SampleLums(const Rgb& frame, const std::vector<Sample>& samples, double radius, std::vector<int>& lums)
-{
-	lums.resize(samples.size());
-	for (size_t i = 0; i < samples.size(); ++i) {
-		int c[3];
-		FrameColor(frame, samples[i].fx, samples[i].fy, radius, c);
-		const unsigned char p[3] = {static_cast<unsigned char>(c[0]), static_cast<unsigned char>(c[1]), static_cast<unsigned char>(c[2])};
-		lums[i] = Lum(p);
-	}
-}
-
-struct Calibration {
-	double screenX = 0, screenY = 0, pixelsPerDoc = 0;
-	double percent = 0;  // correlation of the best placement, x100
-};
-static Calibration gCalibration;
-
-// Finds the calibration pattern in the screen capture. Returns false if the
-// best placement correlates under 0.4. hint (capture pixels, k > 0) is the
-// last press's placement: when the canvas has not moved, only the fine
-// passes run there (well under a second instead of about 20).
-static bool Calibrate(const Rgb& frame, const Rgb& screen, Calibration& out, const Calibration* hint = nullptr)
-{
-	// Sample grids: one point in the middle of each large pattern block for
-	// the coarse search, four per block for the next pass, then a dense grid
-	// over the small blocks for the exact fit.
-	auto grid = [&](int n, double at) {
-		std::vector<Sample> s;
-		for (int j = 0; j < n; ++j)
-			for (int i = 0; i < n; ++i)
-				s.push_back({(i + at) * frame.w / n, (j + at) * frame.h / n});
-		return s;
-	};
-	const std::vector<Sample> coarse = grid(kBigBlocks, 0.5), medium = grid(4 * kBigBlocks, 0.5), fine = grid(110, 0.37);
-	const int d = 8;
-	double best = -1e9, bestCorr = -1, bestK = 1, bestX = 0, bestY = 0;
-	// Each scale is tried on its own core, and the best of them taken (in
-	// scale order, so the result does not depend on which finishes first):
-	// on one core the full search took 10.5 s (build 188).
-	struct Best { double s = -1e9, corr = -1, k = 1, x = 0, y = 0; };
-	auto bestOf = [&](const std::vector<double>& ks, const auto& tryScale) {
-		std::vector<Best> each(ks.size());
-		concurrency::parallel_for(size_t(0), ks.size(), [&](size_t i) { tryScale(ks[i], each[i]); });
-		best = -1e9;
-		for (const Best& b : each)
-			if (b.s > best) {
-				best = b.s;
-				bestCorr = b.corr;
-				bestK = b.k;
-				bestX = b.x;
-				bestY = b.y;
-			}
-	};
-
-	// Refine at full resolution. The coarse fit is good to about half a large
-	// block, the medium one to about a small block.
-	struct Pass { const std::vector<Sample>* samples; double scaleRange, scaleStep; int offRange, offStep; };
-	auto refine = [&](size_t first) {
-		const int halfBlock = static_cast<int>(0.6 * bestK * frame.w / kBigBlocks) + 2 * d;
-		const Pass passes[] = {
-			{&medium, 0.05, 0.01, halfBlock, 2},
-			{&fine, 0.012, 0.002, 2 + static_cast<int>(1.2 * bestK * frame.w / kSmallBlocks), 1},
-			{&fine, 0.004, 0.001, 2, 1}};
-		for (size_t p = first; p < 3; ++p) {
-			const Pass& pass = passes[p];
-			const double k0 = bestK, x0 = bestX, y0 = bestY;
-			std::vector<double> ks;
-			for (double f = 1 - pass.scaleRange; f <= 1 + pass.scaleRange + 1e-9; f += pass.scaleStep)
-				ks.push_back(k0 * f);
-			bestOf(ks, [&](double k, Best& b) {
-				std::vector<int> lums;
-				SampleLums(frame, *pass.samples, 0.5 / k, lums);
-				// Keep the document centre fixed while trying scales.
-				const double cx = floor(x0 + (k0 - k) * frame.w * 0.5), cy = floor(y0 + (k0 - k) * frame.h * 0.5);
-				for (int dy = -pass.offRange; dy <= pass.offRange; dy += pass.offStep)
-					for (int dx = -pass.offRange; dx <= pass.offRange; dx += pass.offStep) {
-						int n = 0;
-						const double c = Score(screen, *pass.samples, lums, cx + dx, cy + dy, k, &n);
-						const double s = c > -1 ? Significance(c, n) : -1e9;
-						if (s > b.s)
-							b = {s, c, k, cx + dx, cy + dy};
-					}
-			});
-		}
-	};
-	auto done = [&]() {
-		out.pixelsPerDoc = bestK;
-		out.screenX = bestX;
-		out.screenY = bestY;
-		out.percent = 100.0 * bestCorr;
-		return bestCorr >= 0.4;
-	};
-	if (hint && hint->pixelsPerDoc > 0) {
-		bestK = hint->pixelsPerDoc;
-		bestX = hint->screenX;
-		bestY = hint->screenY;
-		refine(1);
-		if (bestCorr >= 0.6)
-			return done();
-		best = -1e9;
-		bestCorr = -1;
-	}
-
-	// Coarse search on the capture shrunk by d, over scales 0.25 to 4.
-	const Rgb small = Shrink(screen, d);
-	std::vector<double> ks;
-	for (double k = 0.25; k <= 4.0; k *= 1.04)
-		ks.push_back(k);
-	bestOf(ks, [&](double k, Best& b) {
-		const double kd = k / d;  // small-image pixels per document pixel
-		std::vector<int> lums;
-		SampleLums(frame, coarse, 0.5 / kd, lums);
-		const double tw = kd * frame.w, th = kd * frame.h;
-		// Step a quarter of a large block, at least one small-image pixel.
-		const double step = fmax(1.0, tw / kBigBlocks / 4);
-		for (double oy = -th * 0.85; oy <= small.h - th * 0.15; oy += step)
-			for (double ox = -tw * 0.85; ox <= small.w - tw * 0.15; ox += step) {
-				int n = 0;
-				const double c = Score(small, coarse, lums, ox, oy, kd, &n);
-				const double s = c > -1 ? Significance(c, n) : -1e9;
-				if (s > b.s)
-					b = {s, c, k, ox * d, oy * d};
-			}
-	});
-	refine(0);
-	return done();
-}
-
-// The part of the document the capture shows the pattern in (the viewport;
-// ZBrush's interface hides the rest), in overlay pixels: each sampled
-// column and row where at least 60% of the samples have the pattern's
-// brightness (fitted to how the screen shows it). False if unclear.
-static bool PatternViewport(const Rgb& frame, const Rgb& screen, double ox, double oy, double k, int ow, int oh,
-	int& x0, int& y0, int& x1, int& y1)
-{
-	const int step = 4;
-	const int cols = ow / step, rows = oh / step;
-	if (cols < 8 || rows < 8 || k <= 0)
-		return false;
-	std::vector<int> fl(static_cast<size_t>(cols) * rows, -1), sl(fl.size(), -1);
-	double sf = 0, ss = 0, sff = 0, sfs = 0;
-	int n = 0;
-	for (int r = 0; r < rows; ++r)
-		for (int c = 0; c < cols; ++c) {
-			const int fx = static_cast<int>((c * step + step / 2) / k), fy = static_cast<int>((r * step + step / 2) / k);
-			const int sx = static_cast<int>(floor(ox + c * step + step / 2)), sy = static_cast<int>(floor(oy + r * step + step / 2));
-			if (fx < 0 || fy < 0 || fx >= frame.w || fy >= frame.h || sx < 0 || sy < 0 || sx >= screen.w || sy >= screen.h)
-				continue;
-			const size_t i = static_cast<size_t>(r) * cols + c;
-			// Both averaged over about 3 x 3 screen pixels: the pattern's
-			// fine noise is not resolved the same way by ZBrush's display.
-			int fc[3];
-			FrameColor(frame, fx, fy, std::max(1.0, 1.5 / k), fc);
-			const unsigned char fp[3] = {static_cast<unsigned char>(fc[0]), static_cast<unsigned char>(fc[1]), static_cast<unsigned char>(fc[2])};
-			fl[i] = Lum(fp);
-			int sum = 0, m = 0;
-			for (int j = sy - 1; j <= sy + 1; ++j)
-				for (int q = sx - 1; q <= sx + 1; ++q)
-					if (q >= 0 && j >= 0 && q < screen.w && j < screen.h) {
-						sum += Lum(screen.at(q, j));
-						++m;
-					}
-			sl[i] = sum / m;
-			sf += fl[i];
-			ss += sl[i];
-			sff += static_cast<double>(fl[i]) * fl[i];
-			sfs += static_cast<double>(fl[i]) * sl[i];
-			++n;
-		}
-	const double var = sff - sf * sf / std::max(n, 1);
-	if (n < 64 || var <= 0)
-		return false;
-	const double a = (sfs - sf * ss / n) / var, b = (ss - a * sf) / n;
-	if (a <= 0.2)
-		return false;
-	std::vector<int> colHit(cols, 0), colAll(cols, 0), rowHit(rows, 0), rowAll(rows, 0);
-	for (int r = 0; r < rows; ++r)
-		for (int c = 0; c < cols; ++c) {
-			const size_t i = static_cast<size_t>(r) * cols + c;
-			if (fl[i] < 0)
-				continue;
-			const bool hit = fabs(sl[i] - (a * fl[i] + b)) < 30 * a + 8;
-			colAll[c]++;
-			rowAll[r]++;
-			colHit[c] += hit;
-			rowHit[r] += hit;
-		}
-	int c0 = -1, c1 = -1, r0 = -1, r1 = -1;
-	// 60%: the canvas matches at about 90%, ZBrush's dark interface strips
-	// (close to the pattern's dark blocks) at up to about 50%.
-	for (int c = 0; c < cols; ++c)
-		if (colAll[c] && colHit[c] * 5 >= colAll[c] * 3) { if (c0 < 0) c0 = c; c1 = c; }
-	for (int r = 0; r < rows; ++r)
-		if (rowAll[r] && rowHit[r] * 5 >= rowAll[r] * 3) { if (r0 < 0) r0 = r; r1 = r; }
-	if (c0 < 0 || r0 < 0 || c1 - c0 < cols / 4 || r1 - r0 < rows / 4)
-		return false;
-	x0 = c0 * step;
-	y0 = r0 * step;
-	x1 = std::min(ow, (c1 + 1) * step);
-	y1 = std::min(oh, (r1 + 1) * step);
-	return true;
-}
-
-// Saves an Rgb image as PNG, for diagnosing calibration.
-static void SaveRgb(const std::wstring& path, const Rgb& img)
-{
-	Gdiplus::Bitmap bmp(img.w, img.h, PixelFormat24bppRGB);
-	Gdiplus::Rect r(0, 0, img.w, img.h);
-	Gdiplus::BitmapData data;
-	if (bmp.LockBits(&r, Gdiplus::ImageLockModeWrite, PixelFormat24bppRGB, &data) != Gdiplus::Ok)
-		return;
-	for (int y = 0; y < img.h; ++y)
-		memcpy(static_cast<BYTE*>(data.Scan0) + y * data.Stride, &img.px[static_cast<size_t>(y) * img.w * 3], img.w * 3);
-	bmp.UnlockBits(&data);
-	WritePng(path, bmp);
-}
-
-// text: "docW docH alpha" — the document size and opacity 0-255. Hides the
-// overlay, captures ZBrush's window, finds the canvas by matching
-// frame0.png, which must hold the calibration pattern the canvas is showing
-// (see RSPattern), against it,
-// then shows the overlay there with the last rendered frame's layout. The
-// capture is saved as capture.png. Returns the match strength (correlation
-// x100, 40-100), or -1 bad arguments, -2 the window
-// could not be created, -3 frame0.png missing, -4 the screen could not be
-// captured, -5 the pattern was not found on screen
-// (RSOverlayInfo 3 gives the best match).
+// text: "docW docH ratio px py anchorX anchorY [scale]": the document's size,
+// ZBrush's layout as TransformGet gives it (ratio: its scale over the
+// anchor's), and the scale itself. Shows the reference. Returns 100, -1 for
+// bad arguments, -2 if this ZBrush's display is not one JRef can read (see
+// nav_log.txt).
 ZFUNC RSOverlayStart(char* text, double, char*, int, char*, int, char**)
 {
-	double dw, dh, a;
-	if (!text || sscanf(text, "%lf %lf %lf", &dw, &dh, &a) != 3 || dw < 1 || dh < 1)
+	double dw, dh, r, px, py, ax, ay, sx = 0;
+	if (!text || sscanf(text, "%lf %lf %lf %lf %lf %lf %lf %lf", &dw, &dh, &r, &px, &py, &ax, &ay, &sx) < 7 || dw < 1 || dh < 1 || r <= 0)
 		return -1;
 	if (!EnsureOverlay())
 		return -2;
-	PhysicalPixels physical;
-	Rgb frame;
-	if (!LoadRgb(DataFolder() + L"frame0.png", frame))
-		return -3;
-
 	EnterCriticalSection(&gOverlayLock);
-	gOverlay.visible = false;
-	LeaveCriticalSection(&gOverlayLock);
-	SendMessageW(gOverlayWnd, WM_RS_REDRAW, 0, 0);
-	Sleep(150);
-
-	HWND zbrush = nullptr;
-	EnumWindows(FindZBrushWindow, reinterpret_cast<LPARAM>(&zbrush));
-	RECT r;
-	if (!zbrush || !GetWindowRect(zbrush, &r))
-		GetWindowRect(GetDesktopWindow(), &r);
-	Rgb screen;
-	if (!CaptureScreen(r, screen))
-		return -4;
-	SaveRgb(DataFolder() + L"capture.png", screen);
-	// The last placement found (screen pixels, kept in calibration.txt), tried
-	// first: the canvas rarely moves between presses.
-	Calibration hint;
-	if (FILE* f = _wfopen((DataFolder() + L"calibration.txt").c_str(), L"rb")) {
-		if (fscanf(f, "%lf %lf %lf", &hint.pixelsPerDoc, &hint.screenX, &hint.screenY) != 3)
-			hint.pixelsPerDoc = 0;
-		fclose(f);
-	}
-	hint.screenX -= r.left;
-	hint.screenY -= r.top;
-	Calibration cal;
-	const DWORD calAt = GetTickCount();
-	const bool found = Calibrate(frame, screen, cal, &hint);
-	// The viewport: where the capture shows the pattern.
-	gCalVX0 = gCalVY0 = gCalVX1 = gCalVY1 = 0;
-	if (found) {
-		const int ow = static_cast<int>(frame.w * cal.pixelsPerDoc + 0.5), oh = static_cast<int>(frame.h * cal.pixelsPerDoc + 0.5);
-		int x0, y0, x1, y1;
-		if (PatternViewport(frame, screen, cal.screenX, cal.screenY, cal.pixelsPerDoc, ow, oh, x0, y0, x1, y1)) {
-			gCalVX0 = x0;
-			gCalVY0 = y0;
-			gCalVX1 = x1;
-			gCalVY1 = y1;
-		}
-	}
-	if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-		fprintf(f, "%lu calibration %s in %lu ms (%s), match %.0f%%, viewport %d %d to %d %d\n", GetTickCount(), found ? "found" : "failed",
-			GetTickCount() - calAt, hint.pixelsPerDoc > 0 && cal.pixelsPerDoc > 0 && fabs(cal.pixelsPerDoc / hint.pixelsPerDoc - 1) < 0.02 ? "near the last one" : "searched",
-			cal.percent, gCalVX0, gCalVY0, gCalVX1, gCalVY1);
-		fclose(f);
-	}
-	cal.screenX += r.left;
-	cal.screenY += r.top;
-	if (found)
-		if (FILE* f = _wfopen((DataFolder() + L"calibration.txt").c_str(), L"wb")) {
-			fprintf(f, "%.6f %.3f %.3f\n", cal.pixelsPerDoc, cal.screenX, cal.screenY);
-			fclose(f);
-		}
-	// The frame's size in document pixels can differ from docW if ZBrush
-	// reports the document size differently; scale to the frame.
-	cal.pixelsPerDoc *= frame.w / dw;
-	gCalibration = cal;
-	if (!found)
-		return -5;
-	// For finding a ZBrush menu that is open now (UpdateMenus).
-	gCalScreen = screen;
-	gCalFrame = frame;
-	gCalScreenX = r.left;
-	gCalScreenY = r.top;
-	gCalPending = true;
-
-	EnterCriticalSection(&gOverlayLock);
-	gOverlay.screenX = cal.screenX;
-	gOverlay.screenY = cal.screenY;
-	gOverlay.pixelsPerDoc = cal.pixelsPerDoc;
 	gOverlay.docW = dw;
 	gOverlay.docH = dh;
-	gOverlay.alpha = a < 0 ? 0 : a > 255 ? 255 : static_cast<int>(a);
-	if (FILE* f = _wfopen(LayoutPath().c_str(), L"rb")) {
-		double r, px, py, ax, ay;
-		if (fscanf(f, "%lf %lf %lf %lf %lf", &r, &px, &py, &ax, &ay) == 5 && r > 0) {
-			gOverlay.ratio = r;
-			gOverlay.px = px;
-			gOverlay.py = py;
-			gOverlay.ax = ax;
-			gOverlay.ay = ay;
-		}
-		fclose(f);
-	}
+	gOverlay.alpha = 255;
+	gOverlay.ratio = r;
+	gOverlay.px = px;
+	gOverlay.py = py;
+	gOverlay.ax = ax;
+	gOverlay.ay = ay;
+	if (sx > 0)
+		gAnchorScale = sx / r;
 	gOverlay.visible = true;
-	gViewFixed = gCalVX1 > gCalVX0 && gCalVY1 > gCalVY0;
-	gViewX0 = gCalVX0;
-	gViewY0 = gCalVY0;
-	gViewX1 = gCalVX1;
-	gViewY1 = gCalVY1;
-	gRowBgAt = GetTickCount() - 1000;
+	gShownSet = false;
+	gRedrawPending = true;
 	// Only a view's image is shown, once its view is snapped to.
 	LoadViews();
 	LoadDisplay();
 	BlankView();
 	LeaveCriticalSection(&gOverlayLock);
-	PostMessageW(gOverlayWnd, WM_RS_REDRAW, 0, 0);
-	return static_cast<float>(floor(cal.percent));
+	// The canvas, for the first repaint (the blits set it from then on).
+	NativeFrame f;
+	if (NativeFrameNow(f))
+		gCanvasRect = {f.cx0, f.cy0, f.cx1, f.cy1};
+	InvalidateCanvas();
+	ViewLog("overlay on", -1);
+	return 100;
 }
 
-// text: "0" screen X of the document's top-left corner, "1" screen Y, "2"
-// screen pixels per document pixel (x1000), "3" match strength, from the
-// last RSOverlayStart; "4" 1 if the overlay is showing, else 0; "5" 1 if the
-// model is keyed in front (capture exclusion works), 0 if Windows has no
-// capture exclusion, -1 if it did not work. Navigation model: "6" pan gain,
-// "7" and "8" scale per 1000 px of vertical and horizontal travel, "9" pivot
-// (0 document centre, 1 cursor, 2 model centre, 3 learned point), "10" and
-// "11" moves and scales learned from, "12" the last drag's predicted position
-// error in document pixels, "13" its predicted / exact scale. "14" to "16"
-// the overlay's current ratio, x and y (including any drag prediction). "17"
-// mouse events seen, "18" the last drag's mode (0 rotate, 1 move, 2 scale,
-// 3 sculpt) + 10 x scale segments + 100 while dragging. "19" what the last
-// finished drag was (0 nothing, 1 move, 2 scale, 3 rotate, 4 sculpt), then
-// clears it; "20" capture method (1 desktop duplication, 0 BitBlt); "21"
-// overlay frames per second; "22" 1 if ZBrush's values are read from
-// memory, "23" to "25" memory candidates left for scale, x and y, "26" how
-// many of them sit together the way ZBrush stores a view; "27" to "31" the
-// last scan's MB scanned, x matches, x-y pairs, scales near pairs and ms;
-// "32" percent of the overlay showing the key colour in the last frame, "33"
-// how many of its pixels were not key colour (the model).
+// text: "0" and "1" the document's top left on screen, "2" screen pixels per
+// document pixel (x1000), "3" 100, "4" 1 if the overlay is showing, "5" 1 if
+// ZBrush's display is read (else -1), "14" to "16" the layout's ratio, x and
+// y, "17" blits seen, "21" composited blits a second, "22" and "39" 1 if
+// ZBrush's camera reads, "32" percent of the document showing empty canvas,
+// "33" its model pixels, "34" to "37" the last view match (score, shift x,
+// shift y, view showing), "38" 1 while Adjust Image is on.
 ZFUNC RSOverlayInfo(char* text, double, char*, int, char*, int, char**)
 {
 	const int which = text ? atoi(text) : -1;
 	switch (which) {
-	case 0: return static_cast<float>(gCalibration.screenX);
-	case 1: return static_cast<float>(gCalibration.screenY);
-	case 2: return static_cast<float>(floor(gCalibration.pixelsPerDoc * 1000 + 0.5));
-	case 3: return static_cast<float>(floor(gCalibration.percent));
-	case 4: return gOverlayWnd && gOverlay.visible ? 1 : 0;
-	case 5: return static_cast<float>(gKeyState);
-	case 6: return static_cast<float>(gNav.panGain);
-	case 7: return static_cast<float>(gNav.scaleY * 1000);
-	case 8: return static_cast<float>(gNav.scaleX * 1000);
-	case 9: return static_cast<float>(gNav.pivot());
-	case 10: return static_cast<float>(gNav.moves);
-	case 11: return static_cast<float>(gNav.scales);
-	case 12: return static_cast<float>(gLastErrorPos);
-	case 13: return static_cast<float>(gLastErrorScale);
+	case 0: return static_cast<float>(gOverlay.screenX);
+	case 1: return static_cast<float>(gOverlay.screenY);
+	case 2: return static_cast<float>(floor(gOverlay.pixelsPerDoc * 1000 + 0.5));
+	case 3: return 100;
+	case 4: return gOverlayWnd && gOverlay.visible ? 1.0f : 0.0f;
+	case 5: return gNativeOk ? 1.0f : -1.0f;
 	case 14: return static_cast<float>(gOverlay.ratio);
 	case 15: return static_cast<float>(gOverlay.px);
 	case 16: return static_cast<float>(gOverlay.py);
-	case 17: return static_cast<float>(gHookEvents);
-	case 19: {
-		const int kind = gLastKind;
-		gLastKind = kKindNone;
-		return static_cast<float>(kind);
-	}
-	case 20: return static_cast<float>(gCaptureMethod);
+	case 17: return static_cast<float>(gBlits);
 	case 21: return static_cast<float>(floor(gFps + 0.5));
-	case 22: return gMemLocked ? 1 : 0;
-	case 23: return static_cast<float>(gMemScale.cands.size());
-	case 24: return static_cast<float>(gMemX.cands.size());
-	case 25: return static_cast<float>(gMemY.cands.size());
-	case 26: return static_cast<float>(gTriplets.size());
+	case 22: case 39: return gCamOk || (gNativeOk && !gOverlay.visible) ? 1.0f : 0.0f;
 	case 32: return static_cast<float>(floor(gMagentaShare + 0.5));
 	case 33: return static_cast<float>(gModelPixels);
 	case 34: return static_cast<float>(gViewScore);
 	case 35: return static_cast<float>(gViewShiftX);
 	case 36: return static_cast<float>(gViewShiftY);
 	case 37: return static_cast<float>(gActiveView);
-	case 38: return gAdjust ? 1 : 0;
-	case 39: return gRotLocked ? static_cast<float>(gRotCands.size()) : 0;
-	case 27: case 28: case 29: case 30: case 31: return static_cast<float>(gScanStats[which - 27]);
-	case 18: return static_cast<float>(gGesture.mode + 10 * gGesture.scaleSegments + 100 * gGesture.active);
+	case 38: return gAdjust ? 1.0f : 0.0f;
 	}
 	return -1;
-}
-
-// text: "ratio px py anchorX anchorY [scale]", as for RSRender, plus the
-// model scale from TransformGet, which finds ZBrush's values in memory (see
-// MemReport). Also how the
-// navigation model learns: values set right after a drag are the exact
-// result of that drag. Returns 1, -1 for bad arguments, -2 if the overlay is
-// not running, 3 if not applied because a drag is in progress or the values
-// do not include the last drag yet (call again).
-ZFUNC RSOverlaySet(char* text, double, char*, int, char*, int, char**)
-{
-	double r, px, py, ax, ay, sx = 0;
-	if (!text || sscanf(text, "%lf %lf %lf %lf %lf %lf", &r, &px, &py, &ax, &ay, &sx) < 5 || r <= 0)
-		return -1;
-	if (!gOverlayWnd)
-		return -2;
-	EnterCriticalSection(&gOverlayLock);
-	// The DLL switches views on its own, so the script's anchor sliders can
-	// be another view's: the showing view's anchor is the one that counts.
-	if (gActiveView >= 0 && gActiveView < kViewSlots && gViews[gActiveView].used && gViews[gActiveView].scale > 0) {
-		if (sx > 0)
-			r = sx / gViews[gActiveView].scale;
-		ax = gViews[gActiveView].ax;
-		ay = gViews[gActiveView].ay;
-	}
-	if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-		fprintf(f, "%lu set %.5f %.2f %.2f dragging %d unreported %d shown %.5f %.2f %.2f\n", GetTickCount(),
-			r, px, py, gGesture.active, gPending.done ? gPendingCount : 0, gOverlay.ratio, gOverlay.px, gOverlay.py);
-		fclose(f);
-	}
-	// ZBrush can report the values from before a drag for a while after it.
-	// Values still equal to the drag's start, while the prediction moved,
-	// are not applied (the script retries); after a few tries they are.
-	if (gGesture.active || (!gMemLocked && gPending.done && gStaleSets < 4 &&
-			fabs(px - gPending.px0) < 0.3 && fabs(py - gPending.py0) < 0.3 && fabs(r / gPending.ratio0 - 1) < 0.001 &&
-			(fabs(gOverlay.px - px) > 2 || fabs(gOverlay.py - py) > 2 || fabs(gOverlay.ratio / r - 1) > 0.01))) {
-		if (!gGesture.active)
-			++gStaleSets;
-		LeaveCriticalSection(&gOverlayLock);
-		return 3;
-	}
-	if (gPending.done) {
-		// How far the drag prediction was from the exact values.
-		gLastErrorPos = sqrt((gOverlay.px - px) * (gOverlay.px - px) + (gOverlay.py - py) * (gOverlay.py - py));
-		gLastErrorScale = gOverlay.ratio / r;
-	}
-	Learn(r, px, py);
-	if (sx > 0) {
-		gAnchorScale = sx / r;
-		MemReport(sx, px, py);
-	}
-	// While ZBrush's values are read from memory those are the truth (a
-	// report may be older than them).
-	if (!gMemLocked || sx <= 0) {
-		gOverlay.ratio = r;
-		gOverlay.px = px;
-		gOverlay.py = py;
-	}
-	gOverlay.ax = ax;
-	gOverlay.ay = ay;
-	LeaveCriticalSection(&gOverlayLock);
-	PostMessageW(gOverlayWnd, WM_RS_REDRAW, 0, 0);
-	return 1;
-}
-
-// text: "start|next|last scale x y anchorScale": the
-// Overlay button sets a few test views with TransformSet and reports each
-// one's exact values. "start" scans ZBrush's memory for them, "next" keeps
-// the locations that changed to match, so the camera is found within one
-// button press. Returns 1 when locked, 0 if not (yet), -1 bad arguments.
-ZFUNC RSMemProbe(char* text, double, char*, int, char*, int, char**)
-{
-	char mode[16] = {0};
-	double sx, px, py, anchor, r[3];
-	const int got = text ? sscanf(text, "%15s %lf %lf %lf %lf %lf %lf %lf", mode, &sx, &px, &py, &anchor, &r[0], &r[1], &r[2]) : 0;
-	if (got < 5 || sx <= 0 || anchor <= 0)
-		return -1;
-	EnsureLock();
-	EnterCriticalSection(&gOverlayLock);
-	gAnchorScale = anchor;
-	if (strcmp(mode, "start") == 0) {
-		gMemLocked = false;
-		gMemScanned = false;
-		// With the rotation ("start sx px py anchor rx ry rz", the view turned
-		// off a snap): its search shares the pass (RSRotProbe then narrows).
-		if (got == 8) {
-			gRotLocked = false;
-			CameraScan(sx, px, py, r);
-		}
-	}
-	gMemDisagree = 0;
-	MemReport(sx, px, py);
-	// The test views change the values without a mouse drag; that must not
-	// count against the right locations. After the last report ("last"),
-	// locations that still change on their own are weeded out as usual.
-	gMemWatchUntil = strcmp(mode, "last") == 0 ? GetTickCount() + 1500 : GetTickCount();
-	const bool locked = gMemLocked;
-	LeaveCriticalSection(&gOverlayLock);
-	return locked ? 1 : 0;
-}
-
-// text: "start|next|last rx ry rz", the rotation TransformGet reports at
-// each of the Overlay press's test views. "start" searches memory for it,
-// the others keep the locations that changed to match. Returns how many
-// locations are left; after "last", 1 or more means the rotation is read.
-ZFUNC RSRotProbe(char* text, double, char*, int, char*, int, char**)
-{
-	char mode[16] = {0};
-	double r[3];
-	if (!text || sscanf(text, "%15s %lf %lf %lf", mode, &r[0], &r[1], &r[2]) != 4)
-		return -1;
-	EnsureLock();
-	EnterCriticalSection(&gOverlayLock);
-	if (strcmp(mode, "start") == 0) {
-		gRotLocked = false;
-		RotScan(r);
-	} else {
-		RotNarrow();
-	}
-	if (strcmp(mode, "last") == 0) {
-		gRotLocked = !gRotCands.empty() && gRotNarrowings >= 2;
-		RotRelate();
-		gRotWatchUntil = GetTickCount() + 1500;
-		// The Overlay press looks the current view up itself once its
-		// popups are closed (they would get into the outline match).
-		RotCodes();
-		for (RotCand& c : gRotCands) {
-			memcpy(c.settled, c.m, sizeof(c.m));
-			c.changedSinceSettled = false;
-		}
-		gRotSettled = true;
-	}
-	const size_t n = gRotCands.size();
-	if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-		fprintf(f, "%lu rotation %s %.3f %.3f %.3f: %zu left, locked %d\n", GetTickCount(), mode, r[0], r[1], r[2], n, gRotLocked);
-		fclose(f);
-	}
-	LeaveCriticalSection(&gOverlayLock);
-	return static_cast<float>(n);
-}
-
-// text: "scale x y", the view TransformGet reports now. Returns 1 if the
-// camera and rotation found by an earlier Overlay press are still read
-// right (the memory scans, a few seconds, are then not needed again),
-// else 0.
-ZFUNC RSProbeKeep(char* text, double, char*, int, char*, int, char**)
-{
-	double sx, px, py;
-	if (!text || sscanf(text, "%lf %lf %lf", &sx, &px, &py) != 3 || sx <= 0)
-		return 0;
-	EnsureLock();
-	EnterCriticalSection(&gOverlayLock);
-	double ms = sx, mx = px, my = py;
-	bool ok = gMemLocked && gRotLocked && MemValue(gMemScale, ms) && MemValue(gMemX, mx) && MemValue(gMemY, my) &&
-		MemMatch(ms, sx) && MemMatch(mx, px) && MemMatch(my, py);
-	if (ok) {
-		int readable = 0;
-		for (const RotCand& c : gRotCands) {
-			double m[9];
-			if (RotRead(c, m))
-				++readable;
-		}
-		ok = readable > 0;
-	}
-	if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-		fprintf(f, "%lu earlier camera and rotation %s\n", GetTickCount(), ok ? "still read right: scans skipped" : "not usable: scanning");
-		fclose(f);
-	}
-	LeaveCriticalSection(&gOverlayLock);
-	return ok ? 1 : 0;
-}
-
-// Saves what the overlay last captured (snap_capture.png, the canvas as
-// ZBrush drew it) and what it showed (snap_overlay.png) next to the DLL.
-// Returns 1, or 0 if the overlay has not drawn anything yet.
-ZFUNC RSSnapshot(char*, double, char*, int, char*, int, char**)
-{
-	if (!gOverlayLockReady || !gCapture.bits || !gOutput.bits)
-		return 0;
-	StartGdiplus();
-	if (GpuComposes()) {
-		// The GPU copies its next frame into gOutput.
-		gGpu.snapDone = false;
-		gGpu.snapWanted = true;
-		PostMessageW(gOverlayWnd, WM_RS_REDRAW, 0, 0);
-		for (int i = 0; i < 100 && !gGpu.snapDone; ++i)
-			Sleep(10);
-	}
-	EnterCriticalSection(&gOverlayLock);
-	Rgb cap, out;
-	cap.w = out.w = gCapture.w;
-	cap.h = out.h = gCapture.h;
-	cap.px.resize(static_cast<size_t>(cap.w) * cap.h * 3);
-	out.px.resize(cap.px.size());
-	for (size_t i = 0, n = static_cast<size_t>(cap.w) * cap.h; i < n; ++i)
-		for (int c = 0; c < 3; ++c) {
-			cap.px[i * 3 + c] = gCapture.bits[i * 4 + c];
-			out.px[i * 3 + c] = gOutput.bits[i * 4 + c];
-		}
-	LeaveCriticalSection(&gOverlayLock);
-	SaveRgb(DataFolder() + L"snap_capture.png", cap);
-	SaveRgb(DataFolder() + L"snap_overlay.png", out);
-	return 1;
 }
 
 // Clears the rotation offset (the view is back at the anchored rotation).
@@ -11616,55 +5063,16 @@ ZFUNC RSDisplay(char* text, double, char*, int, char*, int, char**)
 	return result;
 }
 
-// Fit the current photo to the visible model silhouette, on the overlay
-// thread. Heavy candidate scoring reads immutable snapshots and uses PPL's
-// worker pool across available logical processors; no Python installation.
-// Revalidate known depth immediately against unobscured canvas samples.
-// gDepth.ok may have been cleared by the old palette-contaminated test; a
-// button press must not depend on the periodic check running with menus shut.
-static bool AutoFitDepthReady(const OverlayState& st)
+
+// Auto Fit, on the worker. Heavy candidate scoring reads immutable snapshots
+// and uses PPL's worker pool across available logical processors. ZBrush's
+// depth plane is read directly (NativeDepth), so it needs no validation
+// against the canvas first.
+static bool AutoFitDepthReady(const OverlayState&)
 {
-	const DepthBuffer was = gDepth;
-	if (!was.base || was.w <= 0 || was.h <= 0 || was.type < 0 || was.type > 3 ||
-		was.scale <= 0 || !was.pitch || !was.stride)
-		return false;
-	const bool cached = AutoFitDepthEvidenceMatches(st);
-	const auto samples = cached ? gAutoFitDepthEvidence.samples : DepthSamples(st,600);
-	std::vector<DepthBuffer> candidates{was};
-	for (const auto& im : gDepthImages) {
-		if (im.first == was.image) continue;
-		DepthBuffer candidate = was;
-		candidate.image = im.first; candidate.bg = im.second;
-		candidates.push_back(candidate);
-	}
-	DepthBuffer best = was;
-	double bestScore = -1;
-	for (DepthBuffer candidate : candidates) {
-		if (candidate.image) candidate.base = ImagePixels(candidate.image,candidate.w,candidate.h);
-		if (!candidate.base) continue;
-		candidate.ok = true; gDepth = candidate;
-		int on=0,off=0,onTotal=0,offTotal=0;
-		for (const auto& p : samples) {
-			double value;
-			if (!DepthAtDoc(p.x,p.y,value) || !std::isfinite(value) || fabs(value)>=1e6) continue;
-			const bool model = !DepthSame(value,candidate.bg);
-			(p.model ? onTotal : offTotal)++;
-			(p.model ? on : off) += model == p.model;
-		}
-		if (onTotal<10 || offTotal<10) continue;
-		const double score = std::min(double(on)/onTotal,double(off)/offTotal);
-		if (score>bestScore) { bestScore=score; best=candidate; }
-	}
-	if (FILE* f=_wfopen((DataFolder()+L"nav_log.txt").c_str(),L"ab")) {
-		fprintf(f,"%lu auto fit depth: %s evidence, %zu samples, best score %.4f, view %d, camera %.6f %.3f %.3f, buffer %dx%d\n",
-			GetTickCount(),cached?"validated camera":"current capture",samples.size(),bestScore,gActiveView,
-			st.ratio,st.px,st.py,was.w,was.h);
-		fclose(f);
-	}
-	if (bestScore<0.85) { gDepth=was; return false; }
-	gDepth=best;
-	if (!cached) RememberAutoFitDepth(st,samples);
-	return true;
+	if (!gTesting)
+		NativeDepth();
+	return gDepth.ok;
 }
 
 static bool AutoFitFeatureModel(const OverlayState& st, auto_fit_features::Field& out, double& docStep)
@@ -12272,16 +5680,13 @@ ZFUNC RSViewNow(char* text, double, char*, int, char*, int, char**)
 	EnterCriticalSection(&gOverlayLock);
 	const std::vector<int> codes = CurrentRotCodes();
 	int result = -3;
-	if (!gRotLocked) {
+	if (!gNativeOk) {
 		if (hasFallback)
 			result = ViewTickLocked(rx, ry, rz);
 	} else if (activate) {
 		gViewAway = true;
 		result = ViewTickCodes(codes);
-		for (RotCand& c : gRotCands) {
-			memcpy(c.settled, c.m, sizeof(c.m));
-			c.changedSinceSettled = false;
-		}
+		RotSettleHere();
 	} else {
 		LoadViews();
 		result = -1;
@@ -13240,8 +6645,14 @@ ZFUNC RSViewImage(char* text, double, char*, int, char*, int, char**)
 {
 	if (gPrepSlot < 0)
 		return -2;
-	if (!text || !LoadImage(Widen(text)))
+	if (!text)
 		return -1;
+	{
+		StartGdiplus();
+		Gdiplus::Bitmap image(Widen(text).c_str());
+		if (image.GetLastStatus() != Gdiplus::Ok || image.GetWidth() == 0)
+			return -1;
+	}
 	EnsureLock();
 	EnterCriticalSection(&gOverlayLock);
 	LoadViews();
@@ -13254,10 +6665,9 @@ ZFUNC RSViewImage(char* text, double, char*, int, char*, int, char**)
 	// Shown (and the model's outline recorded) now only when snapped to that
 	// view; otherwise kept until it is snapped to.
 	const std::vector<int> codes = CurrentRotCodes();
-	const bool here = gRotLocked && AtView(codes, gPrepSlot);
+	const bool here = gNativeOk && AtView(codes, gPrepSlot);
 	if (FILE* f = _wfopen((DataFolder() + L"nav_log.txt").c_str(), L"ab")) {
-		fprintf(f, "%lu image for slot %d: rotation locked %d, %zu copies, snapped codes", GetTickCount(), gPrepSlot, gRotLocked ? 1 : 0,
-			gRotCands.size());
+		fprintf(f, "%lu image for slot %d: rotation read %d, snapped codes", GetTickCount(), gPrepSlot, gNativeOk ? 1 : 0);
 		for (int c : codes)
 			fprintf(f, " %d", c);
 		fprintf(f, " (slot's code %d): %s\n", gPrepSlot < 6 ? kViewCodes[gPrepSlot] : -1, here ? "shown now" : "kept for later");

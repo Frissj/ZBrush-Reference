@@ -26,8 +26,7 @@ int main(int argc,char** argv) {
 	gOverlay={}; gOverlay.docW=w; gOverlay.docH=h;
 	gOverlay.ax=gOverlay.px=w/2; gOverlay.ay=gOverlay.py=h/2; gOverlay.visible=true;
 	gActiveView=0; gViewAway=false; gViews[0].used=true;
-	Check(AutoFitDepthReady(gOverlay),"depth validates on a clear canvas");
-	Check(AutoFitDepthEvidenceMatches(gOverlay),"clear-canvas depth evidence is remembered for the current view");
+	Check(AutoFitDepthReady(gOverlay),"depth reads on a clear canvas");
 	View grid; grid.gw=400; grid.gh=300; grid.cell=3.2; grid.u0=-320; grid.v0=-240;
 	std::vector<unsigned char> baseline,behindPalette;
 	SampleSilhouette(gOverlay,0,0,grid,baseline,true);
@@ -44,27 +43,15 @@ int main(int argc,char** argv) {
 	const auto beforeCompletion=cropped;
 	Check(CompleteFitSilhouette(grid,wrong,cropped)==0 && cropped==beforeCompletion,
 		"an unrelated saved outline cannot replace cropped depth");
-	gMenuBoxes.push_back({0,0,336,h});
-	for(int y=0;y<h;++y) for(int x=0;x<336;++x) gKeyShare[y*w+x]=0;
+	// The JRef palette over the left of the canvas and the model, as the blits
+	// mark it (128: drawn over the canvas).
+	for(int y=0;y<h;++y) for(int x=0;x<336;++x) gKeyShare[y*w+x]=128;
 	const auto samples=DepthSamples(gOverlay,600);
 	bool unobscured=!samples.empty();
-	for(const auto& sample:samples) unobscured=unobscured && sample.x>=352;
-	Check(unobscured,"depth validation excludes JRef palette pixels and their margin");
-	gDepth.ok=false;
-	Check(AutoFitDepthReady(gOverlay) && gDepth.ok,"button immediately recovers a good plane invalidated by the palette");
+	for(const auto& sample:samples) unobscured=unobscured && sample.x>=336;
+	Check(unobscured,"depth samples leave out palette pixels");
 	SampleSilhouette(gOverlay,0,0,grid,behindPalette,true);
 	Check(behindPalette==baseline,"Auto Fit sees the complete model silhouette behind the palette");
-	// The actual build-239 failure: menu detection reports no palette at all
-	// while its pixels are still included in the canvas capture.
-	gMenuBoxes.clear(); gDepth.ok=false;
-	Check(AutoFitDepthReady(gOverlay),"valid depth survives a palette missed entirely by menu detection");
-	OverlayState shifted=gOverlay; shifted.px+=40;
-	Check(!AutoFitDepthEvidenceMatches(shifted),"cached evidence is not reused after a camera pan");
-	shifted=gOverlay; shifted.ratio*=1.2;
-	Check(!AutoFitDepthEvidenceMatches(shifted),"cached evidence is not reused after a camera zoom");
-	gActiveView=2;
-	Check(!AutoFitDepthEvidenceMatches(gOverlay),"cached evidence is not reused for a different model view");
-	gActiveView=0;
 	// Run the full production fitting path, including photo load, depth
 	// validation, registration, applying placement and saving the undo step.
 	StartGdiplus();
@@ -79,26 +66,18 @@ int main(int argc,char** argv) {
 	gActiveView=0; gViewAway=false; gMode=0;
 	gViews[0].used=true; gViews[0].path=gOverlayPath;
 	gOverlay.imgSX=gOverlay.imgSY=0.8; gOverlay.imgX=40; gOverlay.imgY=-20;
-	gDepth.ok=false;
 	const auto before=AdjustNow();
 	const int fit=AutoFitOnOverlay();
 	if(fit!=1) printf("AutoFitOnOverlay returned %d\n",fit);
-	Check(fit==1,"full Auto Fit succeeds with an undetected JRef palette covering the model");
+	Check(fit==1,"full Auto Fit succeeds with the JRef palette covering part of the model");
 	Check(fit==1 && fabs(gOverlay.imgSX-1)<0.02 && fabs(gOverlay.imgX)<3 && fabs(gOverlay.imgY)<3,
 		"full Auto Fit applies the recovered photo placement");
 	Check(!gAdjustUndo.empty() && gAdjustUndo.back()==before,"full Auto Fit keeps the previous placement as one undo step");
-	// A genuinely empty or stale plane must still fail, rather than bypass
-	// depth validation just because a menu is open.
+	// An empty plane has no model to fit: refused, the placement left alone.
 	std::fill(plane.begin(),plane.end(),32608.0f);
-	gDepth.ok=false;
-	Check(!AutoFitDepthReady(gOverlay) && !gDepth.ok,"empty depth is rejected and its state preserved");
+	const auto fitted=AdjustNow();
+	Check(AutoFitOnOverlay()!=1 && AdjustNow()==fitted,"an empty depth plane is refused and the placement kept");
 	plane=cleanPlane;
-	for(int y=0;y<h;++y) for(int x=0;x<w;++x)
-		plane[y*w+x]=x>=150?cleanPlane[y*w+x-150]:32608;
-	gDepth.base=reinterpret_cast<uintptr_t>(plane.data());
-	Check(!AutoFitDepthReady(gOverlay),"depth from a different camera position is rejected");
-	gDepth.base=1;
-	Check(!AutoFitDepthReady(gOverlay),"unreadable depth is rejected safely");
 	if(argc>=5 && atoi(argv[3])>0 && atoi(argv[4])>0) {
 		const bool side=argc>=8 && strcmp(argv[7],"side")==0;
 		// A case may carry its own view slot, anchor and benchmark placement
@@ -131,15 +110,11 @@ int main(int argc,char** argv) {
 				full[y*dw+x]=saved[(y/2)*fw+x/2];
 				gKeyShare[y*dw+x]=full[y*dw+x]==32608?255:0;
 			}
-			gAutoFitDepthEvidence={}; gMenuBoxes.clear();
 			gOverlay={}; gOverlay.docW=dw; gOverlay.docH=dh;
 			gActiveView=0; gViewAway=false;
-			gDepth={}; gDepth.base=reinterpret_cast<uintptr_t>(full.data());
+			gDepth={}; gDepth.ok=true; gDepth.base=reinterpret_cast<uintptr_t>(full.data());
 			gDepth.w=dw; gDepth.h=dh; gDepth.pitch=dw*4; gDepth.stride=4; gDepth.scale=1; gDepth.bg=32608;
-			Check(AutoFitDepthReady(gOverlay),"real saved depth establishes validated camera evidence");
-			for(int y=0;y<dh;++y) for(int x=0;x<336;++x) gKeyShare[y*dw+x]=0;
-			gDepth.ok=false;
-			Check(AutoFitDepthReady(gOverlay),"real saved depth recovers with an unrecognised palette over the capture");
+			Check(AutoFitDepthReady(gOverlay),"real saved depth reads");
 			if(argc>=7 && argv[5][0] && argv[6][0]) {
 				View stored;
 				FILE* shape=_wfopen(Widen(argv[5]).c_str(),L"rb");
@@ -150,8 +125,10 @@ int main(int argc,char** argv) {
 				}
 				if(shape) fclose(shape);
 				Check(shapeOK,"actual saved Front outline loaded read-only");
-				Rgb reference;
-				const bool imageOK=LoadRgb(Widen(argv[6]),reference);
+				StartGdiplus();
+				Gdiplus::Bitmap referenceImage(Widen(argv[6]).c_str());
+				const bool imageOK=referenceImage.GetLastStatus()==Gdiplus::Ok;
+				const struct { int w, h; } reference={int(referenceImage.GetWidth()),int(referenceImage.GetHeight())};
 				Check(imageOK,"actual Front photo loaded read-only");
 				if(shapeOK && imageOK) {
 					gOverlay.visible=true;
@@ -172,11 +149,8 @@ int main(int argc,char** argv) {
 					gActiveView=replaySlot;
 					gViews[replaySlot]=stored; gViews[replaySlot].used=true; gViews[replaySlot].path=argv[6];
 					gImgW=reference.w; gImgH=reference.h; gOverlayPath=argv[6];
-					gAutoFitDepthEvidence={};
 					for(size_t i=0;i<full.size();++i) gKeyShare[i]=full[i]==32608?255:0;
-					Check(AutoFitDepthReady(gOverlay),"actual captured camera is revalidated before fitting");
-					for(int y=0;y<dh;++y) for(int x=0;x<336;++x) gKeyShare[y*dw+x]=0;
-					gDepth.ok=false;
+					for(int y=0;y<dh;++y) for(int x=0;x<336;++x) gKeyShare[y*dw+x]=128;
 					const auto cameraBefore=gOverlay;
 					const auto axesBefore=gTestCam;
 					// Preserve exact production inputs for the small geometry-only

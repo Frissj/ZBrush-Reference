@@ -260,7 +260,7 @@ static void Window(double r, double& midX, double& midY, double half[2])
 	half[1] = (vy1 - vy0) * 0.5 / r;
 }
 
-// The image's size through pans and zooms (HoldScale, as MemFollow drives
+// The image's size through pans and zooms (HoldScale, as FollowCamera drives
 // it): the size shown, ZBrush's zoom times fix, after each sequence. False
 // for any off by over 0.5% from what it should be.
 static bool ScaleTests()
@@ -314,26 +314,30 @@ static bool ScaleTests()
 }
 
 // A view's saved silhouette with a palette drawn over the empty canvas next
-// to the model (SampleSilhouette, as recording, matching and the refresh
-// use it): with ZBrush's depth the palette is not the model; the model is.
+// to the model and over part of the model (SampleSilhouette, as recording,
+// matching and the refresh use it): the blits mark what is drawn over the
+// canvas (128), and neither it nor what it hides is the model; the rest of
+// the model is.
 static bool SilhouetteTests()
 {
 	const int w = 1000, h = 800;
 	gKeyW = w;
 	gKeyH = h;
-	gKeyShare.assign(static_cast<size_t>(w) * h, 255);  // magenta: the empty canvas
+	gKeyShare.assign(static_cast<size_t>(w) * h, 255);  // the empty canvas
 	std::vector<float> depth(static_cast<size_t>(w) * h, 35840.0f);
 	int modelPx = 0, palettePx = 0;
 	for (int y = 0; y < h; ++y)
 		for (int x = 0; x < w; ++x) {
 			const size_t at = static_cast<size_t>(y) * w + x;
-			if ((x - 500) * (x - 500) + (y - 400) * (y - 400) < 150 * 150) {
-				gKeyShare[at] = 0;
+			const bool model = (x - 500) * (x - 500) + (y - 400) * (y - 400) < 150 * 150;
+			if (model)
 				depth[at] = -100.0f - 0.1f * (x % 7);
-				++modelPx;
-			} else if (x >= 700 && x < 950 && y >= 100 && y < 700) {
-				gKeyShare[at] = 0;  // a palette: drawn, but no depth
+			if (x >= 600 && x < 950 && y >= 100 && y < 700) {
+				gKeyShare[at] = 128;  // a palette, over the canvas and the model's right side
 				++palettePx;
+			} else if (model) {
+				gKeyShare[at] = 0;
+				++modelPx;
 			}
 		}
 	OverlayState st;
@@ -364,7 +368,7 @@ static bool SilhouetteTests()
 				if (out[static_cast<size_t>(j) * g.gw + i] != 2)
 					continue;
 				const double x = st.px + g.u0 + (i + 0.5) * g.cell, y = st.py + g.v0 + (j + 0.5) * g.cell;
-				(x >= 700 && x < 950 && y >= 100 && y < 700 ? palette : model) += 1;
+				(x >= 600 && x < 950 && y >= 100 && y < 700 ? palette : model) += 1;
 			}
 		gDepth = DepthBuffer();
 	};
@@ -373,105 +377,85 @@ static bool SilhouetteTests()
 	count(true, m1, p1);
 	gKeyShare.clear();
 	gKeyW = gKeyH = 0;
-	const bool pass = p0 > 0 && p1 == 0 && m1 > 0 && m1 >= m0 * 0.99;
-	printf("view silhouette with a palette over the canvas:\n");
-	printf("  capture alone: %d model cells, %d on the palette; with depth: %d model cells, %d on the palette: %s\n", m0, p0, m1, p1,
+	const bool pass = p0 == 0 && p1 == 0 && m1 > 0 && m0 > 0 && fabs(m1 - m0) <= m0 * 0.01;
+	printf("view silhouette with a palette over the canvas and the model:\n");
+	printf("  without depth: %d model cells, %d under the palette; with depth: %d model cells, %d under the palette: %s\n", m0, p0, m1, p1,
 		pass ? "pass" : "FAIL");
 	return pass;
 }
 
-// Whether the view counts as turning (Turning, after RotFollow reads the
-// rotation's copies, as each overlay frame does), with nine copies of
-// ZBrush's rotation in this process's memory, snapped to Right:
-// - an Alt pan in which one copy reads Front for a frame (build 205's log):
-//   not turning, and that copy is dropped;
-// - a turn drag in which three of the copies move (as ZBrush's do): turning.
-static bool RotationTests()
-{
-	static double mats[9][9];
-	const double right[9] = {0, 0, 1, 0, 1, 0, -1, 0, 0}, front[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-	const double a = 0.2, turned[9] = {cos(a), 0, sin(a), 0, 1, 0, -sin(a), 0, cos(a)};
-	auto setUp = [&]() {
-		gRotCands.clear();
-		for (int k = 0; k < 9; ++k) {
-			memcpy(mats[k], right, sizeof(right));
-			RotCand c = {};
-			c.addr = reinterpret_cast<uintptr_t>(mats[k]);
-			c.isDouble = true;
-			c.stride = 3;
-			c.unit = true;
-			c.rel = 0;
-			memcpy(c.m, right, sizeof(right));
-			memcpy(c.settled, right, sizeof(right));
-			gRotCands.push_back(c);
-		}
-		gRotLocked = true;
-		gRotSettled = true;
-		gGesture = Gesture();
-		gGesture.active = true;
-		gButtonsDown = 1;
-		gLastButtonAt = GetTickCount();
-	};
-	// The pan.
-	setUp();
-	gGesture.mode = kDragMove;
-	RotFollow();
-	memcpy(mats[1], front, sizeof(front));
-	RotFollow();
-	const bool panFlicker = Turning();
-	memcpy(mats[1], right, sizeof(right));
-	RotFollow();
-	const bool panAfter = Turning();
-	const size_t panLeft = gRotCands.size();
-	// The turn.
-	setUp();
-	gGesture.mode = kDragNone;
-	RotFollow();
-	for (int k = 0; k < 3; ++k)
-		memcpy(mats[k], turned, sizeof(turned));
-	RotFollow();
-	const bool turnSeen = Turning();
-	const size_t turnLeft = gRotCands.size();
-	// The camera's axes through the turn: the three moving copies', not the
-	// six still holding the rotation from before it; and after the release,
-	// when all nine hold the new one, the same.
-	auto axes = [](double d[3][3]) {
-		gTesting = false;
-		const bool ok = CameraAxes(d);
-		gTesting = true;
-		return ok;
-	};
-	double before[3][3] = {}, during[3][3] = {}, after[3][3] = {};
-	const bool duringOk = axes(during);
-	for (int k = 3; k < 9; ++k)
-		memcpy(mats[k], turned, sizeof(turned));
-	RotFollow();
-	const bool afterOk = axes(after);
-	for (int k = 0; k < 9; ++k)
-		memcpy(mats[k], right, sizeof(right));
-	RotFollow();
-	const bool beforeOk = axes(before);
-	double off = 0, turnSize = 0;
-	for (int r = 0; r < 3; ++r)
-		for (int c = 0; c < 3; ++c) {
-			off = std::max(off, fabs(during[r][c] - after[r][c]));
-			turnSize = std::max(turnSize, fabs(before[r][c] - after[r][c]));
-		}
-	const bool axesOk = duringOk && afterOk && beforeOk && off < 1e-6 && turnSize > 0.1;
 
-	gRotCands.clear();
-	gRotLocked = false;
-	gRotSettled = true;
-	gTurnKnown = gTurning = false;
-	gGesture = Gesture();
-	gButtonsDown = 0;
-	const bool panOk = !panFlicker && !panAfter && panLeft == 8, turnOk = turnSeen && turnLeft == 9;
-	printf("turning, read from nine copies of ZBrush's rotation:\n");
-	printf("  Alt pan, one copy flickers to Front    turning %d then %d, %zu copies kept: %s\n", panFlicker, panAfter, panLeft,
-		panOk ? "pass" : "FAIL");
-	printf("  turn drag, three copies move           turning %d, %zu copies kept: %s\n", turnSeen, turnLeft, turnOk ? "pass" : "FAIL");
-	printf("  camera axes through the turn           %.4f off the turned rotation: %s\n", off, axesOk ? "pass" : "FAIL");
-	return panOk && turnOk && axesOk;
+// The reference through ZBrush's camera as the blits read it (FollowCamera):
+// - a turn (the rotation changing, the position moving, Persp moving the
+//   scale 2%): turning, the move goes into the offset, the size holds;
+// - a pan (a button down, the position moving, the scale jittering 0.4%):
+//   not turning, no offset, the size holds through it and after;
+// - a zoom (the scale alone, x1.3): the image follows it;
+// - 300 ms after the last turn with the buttons up: not turning.
+static bool FollowTests()
+{
+	const double flat[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+	auto turned = [](double a, double m[9]) {
+		const double c = cos(a), s = sin(a), t[9] = {c, 0, s, 0, 1, 0, -s, 0, c};
+		memcpy(m, t, sizeof t);
+	};
+	gAnchorScale = 40;
+	gOverlay = OverlayState();
+	gOverlay.ratio = 1;
+	gOverlay.px = 500;
+	gOverlay.py = 400;
+	gImageScaleHold = ScaleHold();
+	DWORD now = 100000;
+	double pos[3] = {500, 400, 0}, sc[3] = {40, 40, 40}, m[9];
+	FollowCamera(pos, sc, flat, false, now);
+	// The turn.
+	bool turnSeen = true;
+	for (int i = 1; i <= 10; ++i) {
+		turned(0.05 * i, m);
+		pos[0] += 3;
+		pos[1] -= 2;
+		sc[0] = 40 * (1 - 0.002 * i);
+		FollowCamera(pos, sc, m, true, now += 16);
+		turnSeen = turnSeen && Turning();
+	}
+	const double turnSize = gOverlay.ratio * gOverlay.fix;
+	const double offX = gOverlay.offX, offY = gOverlay.offY;
+	const bool turnOk = turnSeen && fabs(turnSize - 1) < 1e-9 && offX > 29 && offX < 32 && offY < -19 && offY > -22;
+	// Released, still: no longer turning once 250 ms have passed.
+	FollowCamera(pos, sc, m, false, now += 16);
+	FollowCamera(pos, sc, m, false, now += 300);
+	const bool settled = !Turning();
+	// The pan, from a fresh layout.
+	gOverlay.offX = gOverlay.offY = 0;
+	gOverlay.fix = 1;
+	sc[0] = 40;
+	gImageScaleHold = ScaleHold();
+	FollowCamera(pos, sc, m, false, now += 16);
+	bool panTurning = false, panHeld = true;
+	for (int i = 1; i <= 20; ++i) {
+		pos[0] += 5;
+		sc[0] = 40 * (1 + 0.004 * sin(i * 0.9));
+		FollowCamera(pos, sc, m, true, now += 16);
+		panTurning = panTurning || Turning();
+		panHeld = panHeld && fabs(gOverlay.ratio * gOverlay.fix - 1) < 1e-9;
+	}
+	sc[0] = 40;
+	FollowCamera(pos, sc, m, false, now += 16);
+	const bool panOk = !panTurning && panHeld && gOverlay.offX == 0 && fabs(gOverlay.ratio * gOverlay.fix - 1) < 1e-9;
+	// The zoom.
+	sc[0] = 52;
+	FollowCamera(pos, sc, m, false, now += 16);
+	const double zoomSize = gOverlay.ratio * gOverlay.fix;
+	const bool zoomOk = fabs(zoomSize - 1.3) < 1e-9;
+	gOverlay = OverlayState();
+	gImageScaleHold = ScaleHold();
+	gTurning = false;
+	printf("the reference through ZBrush's camera:\n");
+	printf("  turn: turning %d, size %.4f, offset %.2f %.2f: %s\n", turnSeen, turnSize, offX, offY, turnOk ? "pass" : "FAIL");
+	printf("  still after the turn: turning %d: %s\n", !settled, settled ? "pass" : "FAIL");
+	printf("  pan: turning %d, size held %d: %s\n", panTurning, panHeld, panOk ? "pass" : "FAIL");
+	printf("  zoom x1.3: size %.4f: %s\n", zoomSize, zoomOk ? "pass" : "FAIL");
+	return turnOk && settled && panOk && zoomOk;
 }
 
 static int Run(int argc, char** argv)
@@ -497,7 +481,7 @@ static int Run(int argc, char** argv)
 	gTesting = true;
 	gDataFolder = std::wstring(outDir.begin(), outDir.end());
 	_wremove((gDataFolder + L"nav_log.txt").c_str());
-	const bool rotOk = RotationTests();
+	const bool rotOk = FollowTests();
 	gViewsLoaded = true;
 	gAnchorScale = kAnchorScale;
 	gMode = 1;
