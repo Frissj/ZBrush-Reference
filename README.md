@@ -44,20 +44,6 @@ can't be written without admin rights, JRef keeps its log and settings in
 5. Load the other views the same way. Each one shows whenever you snap to its
    view.
 
-## Native Grid
-
-With a model in Edit mode, **ZPlugin > JRef > Native Grid > Show References**
-copies the current project's images to ZBrush's reference grids and stops
-JRef's overlay. ZBrush draws the images with the model as you
-navigate. Use the controls under **Draw > Floor Grid** and the corresponding
-axis panel to adjust placement and opacity. Press **Show References** again
-after adding or removing JRef images.
-
-**Restore Previous Grid** reloads the grid saved before the first transfer
-in the current ZBrush session. Pressing **Overlay** does the same first, so
-the references never show twice (ZBrush's grid and JRef's overlay); if the
-saved grid is gone, it turns the floor off instead.
-
 ## Controls
 
 All controls are under **ZPlugin > JRef**.
@@ -131,7 +117,7 @@ JRef's overlay needs **ZBrush 2023.1.1**. It finds ZBrush's data by patterns
 in ZBrush's own code (found with IDA, listed in `dll\ZbNative.h`) and checks
 that what it finds reads sanely. On a ZBrush it doesn't recognise, Overlay
 says so and writes the reason to `nav_log.txt`; nothing else is affected.
-Native Grid and projects work on any ZBrush 2023.
+Projects work on any ZBrush 2023.
 
 ## Building the DLL
 

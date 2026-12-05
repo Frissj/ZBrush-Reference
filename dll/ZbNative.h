@@ -186,6 +186,31 @@ inline float EmptyDepth()
 	return d && Get(d + 1064, e) && e > 100 && e < 1e7 ? e : 35839.0f;
 }
 
+// The value a depth plane holds where it is empty, as a threshold (empty when
+// the value is at least this): the largest value on the plane's border, where
+// the empty canvas shows (24000 in some projects, 35840 in others: D+1064
+// holds about 35839 in both, so it is only the fallback, for a model that
+// covers the whole border). Read through Get: the worker calls it too.
+inline float EmptyIn(const Img& z)
+{
+	float most = -1e30f, v;
+	auto at = [&](int x, int y) {
+		if (Get(reinterpret_cast<uintptr_t>(z.px) + static_cast<size_t>(y) * z.stride + static_cast<size_t>(x) * 4, v) && v > most)
+			most = v;
+	};
+	for (int x = 0; x < z.w; x += 4) {
+		at(x, 0);
+		at(x, z.h - 1);
+	}
+	for (int y = 0; y < z.h; y += 4) {
+		at(0, y);
+		at(z.w - 1, y);
+	}
+	// Model depths stay within a few thousand of 0 (the pivot's depth plus the
+	// zoom times the model's): an empty value is far beyond them.
+	return most >= 10000 && most < 1e7 ? most - 1 : EmptyDepth();
+}
+
 inline bool View(ViewMap& v)
 {
 	const uintptr_t d = Doc();

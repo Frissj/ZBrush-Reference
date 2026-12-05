@@ -222,7 +222,7 @@ ZFUNC RSAnchorGet(char* text, double, char*, int, char*, int, char**)
 
 // The DLL's build number, so the script can tell when ZBrush still has an
 // older DLL loaded (the overlay keeps it loaded until ZBrush closes).
-static const int kDllBuild = 259;
+static const int kDllBuild = 260;
 
 ZFUNC RSVersion(char*, double, char*, int, char*, int, char**)
 {
@@ -4449,7 +4449,7 @@ static bool NativeFrameNow(NativeFrame& f)
 		return false;
 	if (f.shaded.w != f.depth.w || f.shaded.h != f.depth.h || fabs(f.shaded.w - f.vm.docW) > 0.5 || fabs(f.shaded.h - f.vm.docH) > 0.5)
 		return false;
-	f.empty = zbn::EmptyDepth();
+	f.empty = zbn::EmptyIn(f.depth);
 	f.ox = static_cast<int>(floor(f.vm.ox + 0.5));
 	f.oy = static_cast<int>(floor(f.vm.oy + 0.5));
 	f.ow = static_cast<int>(f.vm.docW * f.vm.zoom + 0.5);
@@ -4748,12 +4748,8 @@ static void NativeDepth()
 		gDepth.ok = false;
 		return;
 	}
-	const float empty = zbn::EmptyDepth();
-	float corner = 0;
-	if (!ReadOwn(reinterpret_cast<uintptr_t>(z.px), &corner, sizeof corner)) {
-		gDepth.ok = false;
-		return;
-	}
+	// The plane's own empty value (24000 or 35840), as the depth readers expect.
+	const float empty = zbn::EmptyIn(z) + 1;
 	gDepth.ok = true;
 	gDepth.base = reinterpret_cast<uintptr_t>(z.px);
 	gDepth.image = z.obj;
@@ -4763,7 +4759,7 @@ static void NativeDepth()
 	gDepth.type = 0;
 	gDepth.w = z.w;
 	gDepth.h = z.h;
-	gDepth.bg = corner >= empty ? corner : 35840.0;
+	gDepth.bg = empty;
 }
 
 static LRESULT CALLBACK WorkerProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -6769,63 +6765,6 @@ ZFUNC RSViewUsed(char* text, double, char*, int, char*, int, char**)
 		return 0;
 	LoadViews();
 	return gViews[slot].used ? 1 : 0;
-}
-
-// Give ZBrush's native texture picker a predictable filename for each view,
-// independently of the source format, filename and project directory.
-// "on <backup>": JRef's images are on ZBrush's grids now, the grid before them
-// saved at <backup> (JRefGridOn.txt in the data folder holds the path; a file,
-// as ZBrush keeps the grid images across restarts). "off": they are not.
-// "active": 1 while they are.
-ZFUNC RSGridImage(char* text, double, char*, int, char*, int, char**)
-{
-	const std::wstring onFile = DataFolder() + L"JRefGridOn.txt";
-	if (text && strncmp(text, "on ", 3) == 0) {
-		FILE* f = _wfopen(onFile.c_str(), L"wb");
-		if (!f)
-			return -1;
-		fwrite(text + 3, 1, strlen(text + 3), f);
-		fclose(f);
-		return 1;
-	}
-	if (text && strcmp(text, "off") == 0)
-		return DeleteFileW(onFile.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND ? 1.0f : -1.0f;
-	if (text && strcmp(text, "active") == 0)
-		return GetFileAttributesW(onFile.c_str()) != INVALID_FILE_ATTRIBUTES ? 1.0f : 0.0f;
-	if (text && strcmp(text, "session") == 0)
-		return static_cast<float>(GetCurrentProcessId());
-	if (text && strcmp(text, "project") == 0) {
-		static std::vector<std::wstring> projects;
-		EnsureLock();
-		EnterCriticalSection(&gOverlayLock);
-		const std::wstring key = gCurrentZpr.empty() ? ProjectFolder() : gCurrentZpr;
-		const size_t index = std::find(projects.begin(), projects.end(), key) - projects.begin();
-		if (index == projects.size())
-			projects.push_back(key);
-		LeaveCriticalSection(&gOverlayLock);
-		return static_cast<float>(index);
-	}
-	int slot = -1;
-	if (!text || sscanf(text, "%d", &slot) != 1 || slot < 0 || slot >= kDefaultView)
-		return -1;
-	EnsureLock();
-	EnterCriticalSection(&gOverlayLock);
-	LoadViews();
-	const bool used = gViews[slot].used;
-	const std::wstring imagePath = used ? ResolveImage(gViews[slot].path) : std::wstring{};
-	LeaveCriticalSection(&gOverlayLock);
-	if (!used)
-		return 0;
-	StartGdiplus();
-	Gdiplus::Bitmap image(imagePath.c_str());
-	if (image.GetLastStatus() != Gdiplus::Ok || !image.GetWidth() || !image.GetHeight())
-		return -2;
-	const std::wstring path = DataFolder() + L"JRefGrid" + std::to_wstring(slot) + L".png";
-	const std::wstring temporary = path + L".tmp";
-	if (WritePng(temporary, image) && MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING))
-		return 1;
-	DeleteFileW(temporary.c_str());
-	return -3;
 }
 
 // text: "slot field", field 0-5: scale, x, y, rx, ry, rz of its anchor.
