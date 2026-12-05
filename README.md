@@ -54,7 +54,9 @@ axis panel to adjust placement and opacity. Press **Show References** again
 after adding or removing JRef images.
 
 **Restore Previous Grid** reloads the grid saved before the first transfer
-in the current ZBrush session.
+in the current ZBrush session. Pressing **Overlay** does the same first, so
+the references never show twice (ZBrush's grid and JRef's overlay); if the
+saved grid is gone, it turns the floor off instead.
 
 ## Controls
 

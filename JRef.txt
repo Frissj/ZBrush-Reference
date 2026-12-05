@@ -23,9 +23,9 @@
 [IConfig, 2022]
 [IShowActions, 0]
 
-[VarDef, zrsBuild, "build 258"]
+[VarDef, zrsBuild, "build 259"]
 [VarDef, zrsDll, "JRef_Data\JRef64.dll"]
-[VarDef, zrsDllBuild, 258]
+[VarDef, zrsDllBuild, 259]
 [VarDef, zrsPx, 0]
 [VarDef, zrsPy, 0]
 [VarDef, zrsPz, 0]
@@ -57,6 +57,7 @@
 [VarDef, zrsUpdating, 0]
 [VarDef, zrsGridPrefix, ""]
 [VarDef, zrsGridBackup, ""]
+[VarDef, zrsGridSaved, ""]
 [VarDef, zrsGridMap(6), ""]
 [VarDef, zrsGridReady(6), 0]
 [VarDef, zrsGridSlot, 0]
@@ -327,6 +328,35 @@
 	[FileExecute, zrsDll, "RSViewNow", [StrMerge, "go ", zrsRx, " ", zrsRy, " ", zrsRz]]
 ]
 
+// Takes JRef's images off ZBrush's grids (Native Grid > Show References)
+// before the overlay shows, so the reference is not shown twice: the grid from
+// before them is opened again, or, if that file is gone, the floor is turned
+// off. ZBrush keeps grid images across restarts, so the DLL keeps the note
+// that they are JRef's (and where the grid before them was saved) in a file.
+[RoutineDef, ZRSGridOff,
+	[If, [FileExecute, zrsDll, "RSGridImage", "active"] == 1,
+		[VarSet, zrsGridPrefix, [FileNameResolvePath, "JRef_Data\\JRef"]]
+		[If, [FileExecute, zrsDll, "RSDataFolder"] == 1,
+			[VarSet, zrsGridPrefix, "C:/Users/Public/Documents/JRef/JRef"]
+		]
+		[VarSet, zrsGridSaved, ""]
+		[MemCreateFromFile, zrsGridMem, [StrMerge, zrsGridPrefix, "GridOn.txt"]]
+		[MemReadString, zrsGridMem, zrsGridSaved, 0, 1]
+		[MemDelete, zrsGridMem]
+		[If, [FileExists, zrsGridSaved],
+			[FileNameSetNext, [StrMerge, "!:", zrsGridSaved]]
+			[IPress, "Draw:Open"]
+			[FileExecute, zrsDll, "RSLog", [StrMerge, "native grid: previous grid reopened for the overlay: ", zrsGridSaved]]
+			,
+			[If, [IExists, "Draw:Floor"],
+				[If, [IGet, "Draw:Floor"], [IPress, "Draw:Floor"]]
+			]
+			[FileExecute, zrsDll, "RSLog", "native grid: previous grid file gone, floor turned off for the overlay"]
+		]
+		[FileExecute, zrsDll, "RSGridImage", "off"]
+	]
+]
+
 // Overlay: the DLL draws the reference into what ZBrush puts on screen,
 // behind the model, reading ZBrush's camera, canvas and depth itself. This
 // sends it the document's size and the layout for the current camera, and
@@ -340,6 +370,7 @@
 	[If, [IGet, Transform:Edit] == 0,
 		[FileExecute, zrsDll, "RSStatus", "~JRef: put the model in Edit mode first."]
 		,
+		[RoutineCall, ZRSGridOff]
 		[RoutineCall, ZRSRestoreBackground]
 		[VarSet, zrsAutoAnchored, 0]
 		[If, [FileExecute, zrsDll, "RSAnchorGet", "0"] <= 0,
@@ -466,6 +497,7 @@
 			, zrsGridSlot]
 			[ISet, "Texture:Item Info", zrsGridPreviousTexture]
 			[If, zrsGridOK,
+				[FileExecute, zrsDll, "RSGridImage", [StrMerge, "on ", zrsGridBackup]]
 				[RoutineCall, ZRSPressOverlayOff]
 				[If, [IExists, "Draw:X.PLine"], [IUnPress, "Draw:X.PLine"]]
 				[If, [IExists, "Draw:Y.PLine"], [IUnPress, "Draw:Y.PLine"]]
@@ -907,6 +939,7 @@
 		[If, [FileExists, zrsGridBackup],
 			[FileNameSetNext, [StrMerge, "!:", zrsGridBackup]]
 			[IPress, "Draw:Open"]
+			[FileExecute, zrsDll, "RSGridImage", "off"]
 			,
 			[Note, "JRef has no saved grid for this project in this session."]
 		]

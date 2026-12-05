@@ -222,7 +222,7 @@ ZFUNC RSAnchorGet(char* text, double, char*, int, char*, int, char**)
 
 // The DLL's build number, so the script can tell when ZBrush still has an
 // older DLL loaded (the overlay keeps it loaded until ZBrush closes).
-static const int kDllBuild = 258;
+static const int kDllBuild = 259;
 
 ZFUNC RSVersion(char*, double, char*, int, char*, int, char**)
 {
@@ -4657,8 +4657,13 @@ static bool NativeCompose(HDC dc, int xd, int yd, DWORD w, DWORD h, int xs, int 
 	const BITMAPINFOHEADER& bh = bmi->bmiHeader;
 	if (!bits || bh.biBitCount != 32 || bh.biCompression != BI_RGB || bh.biHeight >= 0 || xs || ys || start || use != DIB_RGB_COLORS || !w || !lines)
 		return false;
+	// g_WindowImage is the window being painted (ZWin_PaintBlit reads it the
+	// same way): only the main window's is composited, not a popup's or a
+	// floating palette's (its image is the main window's client, rounded up).
 	zbn::Img win;
-	if (!zbn::Window(win) || win.stride != bh.biWidth * 4)
+	RECT client;
+	if (!zbn::Window(win) || win.stride != bh.biWidth * 4 || !gZBrushWnd || !GetClientRect(gZBrushWnd, &client) ||
+		win.w < client.right || win.w > client.right + 32 || win.h < client.bottom || win.h > client.bottom + 32)
 		return false;
 	const uintptr_t at = reinterpret_cast<uintptr_t>(bits), base = reinterpret_cast<uintptr_t>(win.px);
 	if (at < base || at - base >= static_cast<size_t>(win.stride) * win.h || (at - base) % 4)
@@ -6768,8 +6773,25 @@ ZFUNC RSViewUsed(char* text, double, char*, int, char*, int, char**)
 
 // Give ZBrush's native texture picker a predictable filename for each view,
 // independently of the source format, filename and project directory.
+// "on <backup>": JRef's images are on ZBrush's grids now, the grid before them
+// saved at <backup> (JRefGridOn.txt in the data folder holds the path; a file,
+// as ZBrush keeps the grid images across restarts). "off": they are not.
+// "active": 1 while they are.
 ZFUNC RSGridImage(char* text, double, char*, int, char*, int, char**)
 {
+	const std::wstring onFile = DataFolder() + L"JRefGridOn.txt";
+	if (text && strncmp(text, "on ", 3) == 0) {
+		FILE* f = _wfopen(onFile.c_str(), L"wb");
+		if (!f)
+			return -1;
+		fwrite(text + 3, 1, strlen(text + 3), f);
+		fclose(f);
+		return 1;
+	}
+	if (text && strcmp(text, "off") == 0)
+		return DeleteFileW(onFile.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND ? 1.0f : -1.0f;
+	if (text && strcmp(text, "active") == 0)
+		return GetFileAttributesW(onFile.c_str()) != INVALID_FILE_ATTRIBUTES ? 1.0f : 0.0f;
 	if (text && strcmp(text, "session") == 0)
 		return static_cast<float>(GetCurrentProcessId());
 	if (text && strcmp(text, "project") == 0) {
