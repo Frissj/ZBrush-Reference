@@ -222,7 +222,7 @@ ZFUNC RSAnchorGet(char* text, double, char*, int, char*, int, char**)
 
 // The DLL's build number, so the script can tell when ZBrush still has an
 // older DLL loaded (the overlay keeps it loaded until ZBrush closes).
-static const int kDllBuild = 262;
+static const int kDllBuild = 263;
 
 ZFUNC RSVersion(char*, double, char*, int, char*, int, char**)
 {
@@ -920,10 +920,14 @@ static void DrawGizmo(const OverlayState& st, int w, int h, std::vector<DrawOp>&
 // panned with the camera as Classic would show it; with gMulti, two views
 // (gMultiA above gMultiB) share the panel. Outside the panel the background
 // shows gBackGrey.
-static int gMode = 0, gPanelLeft = 0, gMulti = 0, gMultiA = 0, gMultiB = 3, gBackGrey = 48;
+static int gMode = 0, gPanelLeft = 0, gMulti = 1, gMultiA = 0, gMultiB = 3, gBackGrey = 48;
 // 3D Auto Track: Multiview goes to the surface being looked at (SurfaceDepth),
 // not only the band; on unless switched off (build 233).
 static int gAuto3D = 1;
+// Symmetry: the cells centre left to right on the middle of the model along
+// its X axis through the point looked at (SymmetryMid), not on the point
+// itself; on unless switched off (build 263).
+static int gSymmetry = 1;
 // Auto Persp: the script turns ZBrush's Persp on with PureRef Mode and off
 // with Classic when this is on (only then: Persp set by hand stays).
 static int gAutoPersp = 0;
@@ -2350,6 +2354,7 @@ static bool CamProject(const Cam& c, const float g[3], double invD, double& x, d
 
 static bool CloudDepth(const Cam& c, double qx, double qy, double reach, double& front, double& thick, int& samples);
 static bool CloudHas();
+static bool SymmetryMid(const double g[3], double& mid);
 static bool LiveCam(const OverlayState& st, const double d[3][3], Cam& c);
 static void CamPoint(const Cam& c, double x, double y, double z, double g[3]);
 static bool CameraAxes(double d[3][3]);
@@ -2555,6 +2560,12 @@ static bool MultiviewLayout(int slot, const OverlayState& st, OverlayState& out,
 			// The point on the ray through the window's middle at that depth
 			// (in perspective the ray is not along the camera's axis).
 			CamPoint(cam, midX, midY, front, g);
+			// Symmetry: left to right, the middle of the model along its X
+			// axis through that point (a cheek looked at from the side puts
+			// the front cell on the face's middle, not on the cheek).
+			double mid;
+			if (gSymmetry && SymmetryMid(g, mid))
+				g[0] = mid;
 		}
 	}
 	{
@@ -2730,8 +2741,8 @@ static std::wstring DisplayPath()
 static void SaveDisplay()
 {
 	if (FILE* f = _wfopen(DisplayPath().c_str(), L"wb")) {
-		fprintf(f, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", gMode, gPanelLeft, gMulti, gMultiA, gMultiB, gBackGrey,
-			gCells[0], gCells[1], gCells[2], gCells[3], gAuto3D, gGamma, gSat, gModelOpacity, gAutoPersp, gCellZoomOut);
+		fprintf(f, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", gMode, gPanelLeft, gMulti, gMultiA, gMultiB, gBackGrey,
+			gCells[0], gCells[1], gCells[2], gCells[3], gAuto3D, gGamma, gSat, gModelOpacity, gAutoPersp, gCellZoomOut, gSymmetry);
 		fclose(f);
 	}
 }
@@ -2744,10 +2755,11 @@ static void LoadDisplay()
 		return;
 	gDisplayLoaded = true;
 	if (FILE* f = _wfopen(DisplayPath().c_str(), L"rb")) {
-		int v[16] = {0, 0, 0, 0, 3, 48, 0, 3, 4, 1, 1, 100, 100, 75, 0, 200};
-		const int n = fscanf(f, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8], &v[9],
-			&v[10], &v[11], &v[12], &v[13], &v[14], &v[15]);
+		int v[17] = {0, 0, 1, 0, 3, 48, 0, 3, 4, 1, 1, 100, 100, 75, 0, 200, 1};
+		const int n = fscanf(f, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8], &v[9],
+			&v[10], &v[11], &v[12], &v[13], &v[14], &v[15], &v[16]);
 		gAuto3D = n < 11 || v[10] != 0;
+		gSymmetry = n < 17 || v[16] != 0;  // build 263
 		gAutoPersp = n >= 15 && v[14] != 0;  // build 207
 		gCellZoomOut = n >= 16 ? std::max(100, std::min(v[15], 1000)) : 200;  // build 222
 		// Gamma, Saturation and Model Opacity (build 142; older files keep the defaults).
@@ -3408,6 +3420,28 @@ static int gCloudVersion = 0;  // changes with every frame taken in
 static bool CloudHas()
 {
 	return !gCloud.empty();
+}
+
+// A line along the model's X axis through g, shot through the points of the
+// surface: the middle of where it enters and leaves the model (the nearest
+// and farthest points within 3 cells of the line). False with points on
+// fewer than two cells of it.
+static bool SymmetryMid(const double g[3], double& mid)
+{
+	const double r = 3 * kCloudCell;
+	double lo = 1e30, hi = -1e30;
+	int n = 0;
+	for (const CloudPoint& c : gCloud) {
+		if (fabs(c.p[1] - g[1]) > r || fabs(c.p[2] - g[2]) > r)
+			continue;
+		lo = std::min(lo, static_cast<double>(c.p[0]));
+		hi = std::max(hi, static_cast<double>(c.p[0]));
+		++n;
+	}
+	if (n < 2 || hi - lo < 2 * kCloudCell)
+		return false;
+	mid = (lo + hi) * 0.5;
+	return true;
 }
 
 static uint64_t CloudKey(const double p[3])
@@ -4622,12 +4656,16 @@ static void ComposeRows(const unsigned char* src, int srcStride, int wx0, int wy
 			const int xo = x - f.ox;
 			const unsigned char kind = !canvas ? 128 : z[dx] >= f.empty ? 255 : 0;
 			key[xo] = kind;
-			if (kind == 128)
+			// The PureRef panel goes over everything in the main window's
+			// canvas, ZBrush's Thumbnail View included (menus and popups are
+			// windows of their own, drawn over it).
+			const bool inPanel = gMode == 1 && panelRow && xo >= px && xo < px + pw;
+			if (kind == 128 && !inPanel)
 				continue;
 			uint32_t& out = d[x - wx0];
 			const uint32_t rf = refRow[xo];
 			if (gMode == 1) {
-				if (panelRow && xo >= px && xo < px + pw) {
+				if (inPanel) {
 					if (!hover) {
 						out = rf | 0xFF000000u;
 					} else {
@@ -5050,7 +5088,7 @@ ZFUNC RSDisplay(char* text, double, char*, int, char*, int, char**)
 	}
 	int* field = strcmp(name, "mode") == 0 ? &gMode : strcmp(name, "left") == 0 ? &gPanelLeft :
 		strcmp(name, "multi") == 0 ? &gMulti : strcmp(name, "a") == 0 ? &gMultiA : strcmp(name, "b") == 0 ? &gMultiB :
-		strcmp(name, "auto3d") == 0 ? &gAuto3D : strcmp(name, "autopersp") == 0 ? &gAutoPersp : strcmp(name, "back") == 0 ? &gBackGrey : strcmp(name, "gamma") == 0 ? &gGamma : strcmp(name, "sat") == 0 ? &gSat : strcmp(name, "modelop") == 0 ? &gModelOpacity : strcmp(name, "zoomout") == 0 ? &gCellZoomOut : nullptr;
+		strcmp(name, "auto3d") == 0 ? &gAuto3D : strcmp(name, "symmetry") == 0 ? &gSymmetry : strcmp(name, "autopersp") == 0 ? &gAutoPersp : strcmp(name, "back") == 0 ? &gBackGrey : strcmp(name, "gamma") == 0 ? &gGamma : strcmp(name, "sat") == 0 ? &gSat : strcmp(name, "modelop") == 0 ? &gModelOpacity : strcmp(name, "zoomout") == 0 ? &gCellZoomOut : nullptr;
 	float result = -1;
 	if (field) {
 		const bool view = field == &gMultiA || field == &gMultiB;
@@ -7022,6 +7060,7 @@ ZFUNC RSIsOn(char* text, double, char*, int, char*, int, char**)
 	else if (strcmp(name, "left") == 0) on = gPanelLeft != 0;
 	else if (strcmp(name, "multi") == 0) on = gMulti != 0;
 	else if (strcmp(name, "auto3d") == 0) on = gAuto3D != 0;
+	else if (strcmp(name, "symmetry") == 0) on = gSymmetry != 0;
 	else if (strcmp(name, "autopersp") == 0) on = gAutoPersp != 0;
 	else if (strcmp(name, "perspwanted") == 0) on = gPerspFor[gMode == 1];
 	else if (strcmp(name, "adjust") == 0) on = gAdjust;

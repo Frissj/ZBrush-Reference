@@ -23,9 +23,9 @@
 [IConfig, 2022]
 [IShowActions, 0]
 
-[VarDef, zrsBuild, "build 262"]
+[VarDef, zrsBuild, "build 263"]
 [VarDef, zrsDll, "JRef_Data\JRef64.dll"]
-[VarDef, zrsDllBuild, 262]
+[VarDef, zrsDllBuild, 263]
 [VarDef, zrsPx, 0]
 [VarDef, zrsPy, 0]
 [VarDef, zrsPz, 0]
@@ -326,6 +326,7 @@
 	[ISet, "ZPlugin:JRef:Auto Persp", [FileExecute, zrsDll, "RSIsOn", "autopersp"]]
 	[ISet, "ZPlugin:JRef:Multiview:Multiview", [FileExecute, zrsDll, "RSIsOn", "multi"]]
 	[ISet, "ZPlugin:JRef:Multiview:3D Auto Track", [FileExecute, zrsDll, "RSIsOn", "auto3d"]]
+	[ISet, "ZPlugin:JRef:Multiview:Symmetry", [FileExecute, zrsDll, "RSIsOn", "symmetry"]]
 	[ISet, "ZPlugin:JRef:Upper Image:Front", [FileExecute, zrsDll, "RSIsOn", "a 0"]]
 	[ISet, "ZPlugin:JRef:Upper Image:Back", [FileExecute, zrsDll, "RSIsOn", "a 1"]]
 	[ISet, "ZPlugin:JRef:Upper Image:Right", [FileExecute, zrsDll, "RSIsOn", "a 2"]]
@@ -797,6 +798,13 @@
 	, 0, 1
 ]
 
+[ISwitch, "ZPlugin:JRef:Multiview:Symmetry", [FileExecute, zrsDll, "RSIsOn", "symmetry"],
+	"Multiview: lit, the views centre left to right on the middle of the model (a line along its X axis through the point you look at, from where it enters to where it leaves the model), not on the point itself.",
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "symmetry -1"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "symmetry -1"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]]
+	, 0, 1
+]
+
 // Pressing a view shows it there (the one it replaces goes dark); pressing
 // the lit one keeps it lit.
 [ISubPalette, "ZPlugin:JRef:Upper Image", 1]
@@ -868,6 +876,7 @@
 [IEnable, "ZPlugin:JRef:Image:Adjust Image"]
 [IEnable, "ZPlugin:JRef:Multiview:Multiview"]
 [IEnable, "ZPlugin:JRef:Multiview:3D Auto Track"]
+[IEnable, "ZPlugin:JRef:Multiview:Symmetry"]
 [IEnable, "ZPlugin:JRef:Upper Image:Front"]
 [IEnable, "ZPlugin:JRef:Upper Image:Back"]
 [IEnable, "ZPlugin:JRef:Upper Image:Right"]

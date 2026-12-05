@@ -61,7 +61,7 @@ All controls are under **ZPlugin > JRef**.
 | Anchor | Records the current zoom and position as the 1:1 match with the image. |
 | Views | **Load** and **Remove** each view's image. The trash can (Remove) shows only once a view has an image. |
 | Image | **Gamma** and **Saturation** of the images; **Model Opacity** lets the reference show through the model in Classic. **Placement** holds the current image's **Height**, **Width**, **X**, **Y** and **Turn**. |
-| Multiview | **Multiview** shows two views in the PureRef panel. **Zoom Out Scale PureRef** shows the panel's images that many times smaller than the model (default 2). **3D Auto Track** (on by default) keeps the other view on the part you're looking at, with or without **Persp**. |
+| Multiview | **Multiview** (on by default) shows two views in the PureRef panel. **Zoom Out Scale PureRef** shows the panel's images that many times smaller than the model (default 2). **3D Auto Track** (on by default) keeps the other view on the part you're looking at, with or without **Persp**. **Symmetry** (on by default) centres the views left to right on the middle of the model: a line along its X axis through the point you're looking at, halfway between where it enters and leaves the model. |
 | Upper Image / Lower Image | Which views Multiview shows, top and bottom. |
 | Project | **Open Project** opens a saved JRef project. **About** shows the running build. |
 
