@@ -1,0 +1,114 @@
+Jef - End User Licence Agreement
+
+Copyright (c) 2026 Samuel Frisby. All rights reserved.
+
+Jef (the plugin script, the helper DLL, its source code, documentation and
+all other files distributed with it, together "the Software") is owned by
+Samuel Frisby ("the Author") and is licensed, not sold. By installing,
+copying or using the Software you agree to this agreement. If you do not
+agree, do not install or use the Software.
+
+1. Licence
+
+   On purchase, the Author grants you a perpetual, non-exclusive,
+   non-transferable licence for one person (the purchaser) to install and
+   use the Software on computers they own or control, for personal or
+   commercial work. The licence continues unless it ends under section 5.
+
+   You may make the copies needed to install and use the Software as this
+   agreement allows, and reasonable backup copies for your own use.
+
+   Artwork, models and images you make while using the Software are yours.
+
+2. Restrictions
+
+   Unless the Author has agreed otherwise in writing, and except as
+   section 1 allows, you may not:
+
+   (a) copy, share, sell, rent, lend, sublicense or otherwise distribute
+       the Software, in whole or in part, or give anyone else access to it;
+   (b) modify, translate, decompile, disassemble or reverse-engineer the
+       Software, or create works derived from it, except to the extent that
+       applicable law expressly allows this despite this restriction;
+   (c) remove or change any copyright notice, licence text or other notice
+       in the Software; or
+   (d) use the Software to build a competing product.
+
+3. Ownership
+
+   The Author keeps all rights, title and interest in the Software,
+   including all copyright and other intellectual property rights. Any
+   rights not expressly granted in this agreement are reserved.
+
+4. Updates
+
+   Updates the Author provides to you are covered by this agreement unless
+   they come with their own terms.
+
+5. Termination
+
+   The Author may end this licence by written notice if you materially
+   breach this agreement and, where the breach can be put right, you do not
+   put it right within 14 days of being asked to. When the licence ends you
+   must stop using the Software and delete every copy you have. Sections 2,
+   3, 7, 8 and 11 continue to apply after it ends.
+
+6. Your statutory rights
+
+   Nothing in this agreement excludes or restricts any statutory rights or
+   remedies you have as a consumer that cannot lawfully be excluded or
+   restricted, including your rights about the quality, fitness for
+   purpose and description of digital content. Sections 7 and 8 apply only
+   as far as the law allows.
+
+7. No other warranty
+
+   Apart from the rights in section 6, the Software is provided "as is",
+   without warranty of any kind, express or implied, including warranties
+   of merchantability, fitness for a particular purpose and
+   non-infringement. Keep backups of your work.
+
+8. Limitation of liability
+
+   To the fullest extent the law allows, the Author is not liable for any
+   indirect, incidental, special or consequential damages, or for loss of
+   data, work, profits or business, arising from the use of or inability
+   to use the Software, even if advised of the possibility of such damages.
+   The Author's total liability under this agreement is limited to the
+   amount you paid for the Software. Nothing in this agreement limits
+   liability for death or personal injury caused by negligence, for fraud,
+   or any other liability that cannot be limited by law.
+
+9. Public repository
+
+   The Software's source may be published in a public repository on
+   GitHub. GitHub's terms of service let users view that repository and
+   fork it on GitHub. That is the only permission this gives. It is not a
+   licence to install, use, copy, modify or distribute the Software
+   outside GitHub; for that you need a purchased licence under this
+   agreement.
+
+10. Third parties
+
+   ZBrush is a product of Maxon Computer GmbH. Jef is an independent plugin
+   and is not made, endorsed or supported by Maxon.
+
+   The Software uses Microsoft Windows system libraries and the Microsoft
+   Visual C++ runtime, which remain subject to Microsoft's own terms. If
+   any other third-party component is included in the Software, it remains
+   under its own licence and its copyright notices are kept with it.
+
+11. Governing law
+
+   This agreement is governed by the laws of England and Wales. This does
+   not take away any mandatory consumer protection, or any right to bring
+   proceedings in your own country, that the law of the country where you
+   live gives you.
+
+12. Entire agreement
+
+   This is the entire agreement between you and the Author about the
+   Software. If any part of it is found unenforceable, the rest still
+   applies.
+
+Contact: Samuel Frisby, Frissj@icloud.com

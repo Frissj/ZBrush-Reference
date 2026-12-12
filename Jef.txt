@@ -1,0 +1,1334 @@
+// Jef.txt
+// ZBrush 2023 ZScript plugin: keeps reference images with the model.
+// Jef_Data\Jef64.dll draws a reference image per view into ZBrush's canvas
+// as ZBrush puts it on screen, behind the model (Classic) or in a panel at the
+// side (PureRef), following ZBrush's zoom, pan and view snaps, which it reads
+// from ZBrush itself (ZBrush 2023.1.1).
+//
+// Install: load this file once with ZScript > Load. ZBrush writes Jef.zsc
+// next to it, and Jef copies Jef.zsc into ZBrush's ZStartup\ZPlugs64 folder
+// (as ZZ_Jef.zsc, so it loads after the other plugins)
+// and Jef_Data into a folder there; Jef then loads every time ZBrush
+// starts, as the JEF menu. The installed DLL stores logs and captures locally.
+//
+// Settings, boards and reference projects share H:\Jef across ZBrush versions.
+// If it is unavailable, the DLL uses %LOCALAPPDATA%\Jef on this computer.
+// The shared registry identifies .zpr copies by SHA-256. Old .jef links still open.
+
+// ZScript file commands need "!:" in front of an absolute path. What happens
+// goes to nav_log.txt (RSLog). Until Overlay is on only Overlay, Guide and About show
+// (ZRSShowHide).
+
+[IConfig, 2022]
+[IShowActions, 0]
+
+[VarDef, zrsBuild, "build 487"]
+[VarDef, zrsDll, "Jef_Data\Jef64.dll"]
+[VarDef, zrsDllBuild, 487]
+[VarDef, zrsHotkeyRow, 0]
+[VarDef, zrsAny, 0]
+[VarDef, zrsPerspKey, 0]
+[VarDef, zrsPx, 0]
+[VarDef, zrsPy, 0]
+[VarDef, zrsPz, 0]
+[VarDef, zrsSx, 0]
+[VarDef, zrsSy, 0]
+[VarDef, zrsSz, 0]
+[VarDef, zrsRx, 0]
+[VarDef, zrsRy, 0]
+[VarDef, zrsRz, 0]
+[VarDef, zrsRatio, 1]
+[VarDef, zrsAx, 0]
+[VarDef, zrsAy, 0]
+[VarDef, zrsResult, 0]
+[VarDef, zrsArgs, ""]
+[VarDef, zrsFile, ""]
+[VarDef, zrsMsg, ""]
+[VarDef, zrsTick, 0]
+[VarDef, zrsMsg2, ""]
+[VarDef, zrsAutoAnchored, 0]
+[VarDef, zrsCleared, 0]
+[VarDef, zrsEditFill, -1]
+[VarDef, zrsEditAfter, -1]
+[VarDef, zrsKx, 0]
+[VarDef, zrsKy, 0]
+[VarDef, zrsKz, 0]
+[VarDef, zrsKsx, 0]
+[VarDef, zrsKsy, 0]
+[VarDef, zrsKsz, 0]
+[VarDef, zrsKrx, 0]
+[VarDef, zrsKry, 0]
+[VarDef, zrsKrz, 0]
+[VarDef, zrsPersp, ""]
+[VarDef, zrsPerspWas, 0]
+[VarDef, zrsPerspTarget, 0]
+[VarDef, zrsPerspOperation, ""]
+[VarDef, zrsFitRestoreError, 0]
+[VarDef, zrsFitNeedsRestore, 0]
+[VarDef, zrsPerspVerified, 0]
+[VarDef, zrsPerspNow, -1]
+[VarDef, zrsFitAllPerspWas, -1]
+[VarDef, zrsFitSlot, -1]
+[VarDef, zrsTurnRoll, 0]
+[VarDef, zrsLogLabel, ""]
+[VarDef, zrsFitN, 0]
+[VarDef, zrsLogX, 0]
+[VarDef, zrsLogY, 0]
+[VarDef, zrsLogZ, 0]
+[VarDef, zrsLogSX, 0]
+[VarDef, zrsLogSY, 0]
+[VarDef, zrsLogSZ, 0]
+[VarDef, zrsLogRX, 0]
+[VarDef, zrsLogRY, 0]
+[VarDef, zrsLogRZ, 0]
+[VarDef, zrsView, -1]
+[VarDef, zrsOk, 0]
+[VarDef, zrsRot, ""]
+[VarDef, zrsC, 0]
+[VarDef, zrsB, 0]
+[VarDef, zrsBusy, 0]
+[VarDef, zrsStarted, 0]
+[VarDef, zrsFitView, 0]
+[VarDef, zrsFitResult, 0]
+[VarDef, zrsFitProbe, 0]
+[VarDef, zrsFittingAll, 0]
+[VarDef, zrsFitCount, 0]
+[VarDef, zrsFitSuccess, 0]
+[VarDef, zrsFitIndex, 0]
+[VarDef, zrsFitX, 0]
+[VarDef, zrsFitY, 0]
+[VarDef, zrsFitZ, 0]
+[VarDef, zrsFitSX, 0]
+[VarDef, zrsFitSY, 0]
+[VarDef, zrsFitSZ, 0]
+[VarDef, zrsFitRX, 0]
+[VarDef, zrsFitRY, 0]
+[VarDef, zrsFitRZ, 0]
+[VarDef, zrsSrc, ""]
+[VarDef, zrsUpdating, 0]
+[VarDef, zrsStepCur, -1]
+[VarDef, zrsStepOther, -1]
+[VarDef, zrsStepUsed, 0]
+[VarDef, zrsStepN, -1]
+[VarDef, zrsStepI, 0]
+
+// The installed copy updates itself: Jef_Data\source.txt (written when it
+// was installed) names the folder it came from, and that folder's
+// Jef_Data\build.txt (written by dll\build.bat) says "build N;". When N is
+// another build, its Jef.txt is loaded instead of starting this copy:
+// ZBrush compiles it and it installs itself over this one. Neither DLL is
+// loaded for this, so there is only ever one Jef DLL in ZBrush and this
+// copy's can be replaced. Anything missing or unreadable: this copy starts
+// as usual.
+// This comes before any button is made, and this copy stops here when it
+// updates: the loaded build then makes the only Jef buttons. When this copy
+// made its buttons first, presses ran this copy's script but not the
+// buttons' commands (nav_log, builds 102 and 107: "plugin script run" but no
+// "overlay pressed"), until ZBrush restarted. Only checked at startup, so a
+// press is never taken over by an update.
+[VarSet, zrsUpdating, 0]
+[If, zrsStarted == 0,
+	[VarSet, zrsFile, [FileNameResolvePath, "Jef_Data\source.txt"]]
+	[If, [FileExists, zrsFile],
+		[MemCreateFromFile, zrsSrcMem, zrsFile]
+		[MemReadString, zrsSrcMem, zrsSrc, 0, 0]
+		[MemDelete, zrsSrcMem]
+		[If, [FileExists, [StrMerge, zrsSrc, "Jef_Data\build.txt"]],
+			[If, [FileExists, [StrMerge, zrsSrc, "Jef.txt"]],
+				[MemCreateFromFile, zrsSrcMem, [StrMerge, zrsSrc, "Jef_Data\build.txt"]]
+				[MemReadString, zrsSrcMem, zrsMsg2, 0, 1]
+				[MemDelete, zrsSrcMem]
+				[If, [StrFind, [StrMerge, "build ", zrsDllBuild, ";"], zrsMsg2] < 0,
+					[VarSet, zrsUpdating, 1]
+				]
+			]
+		]
+	]
+]
+[If, zrsUpdating,
+	[FileNameSetNext, [StrMerge, zrsSrc, "Jef.txt"]]
+	[IPress, "Zscript:Load"]
+	[Exit]
+]
+
+// Loaded with ZScript > Load from anywhere else: installs itself into
+// ZBrush's start-up plugin folder (ZStartup\ZPlugs64, or 2027's
+// ZData\ZPlugs64), so it loads every time ZBrush starts.
+// In an update this copy makes the session's buttons: ZBrush does not run
+// the newly installed copy until it next starts (build 110 stopped here on
+// an update and Jef was missing), and the installed copy stopped before
+// making any (above), so there is one set.
+[VarSet, zrsTick, [FileExecute, zrsDll, "RSInstall"]]
+[If, zrsTick == 1, [FileExecute, zrsDll, "RSLog", [StrMerge, "Jef ", zrsBuild, " installed."]]]
+[If, zrsTick == -1, [FileExecute, zrsDll, "RSLog", "Jef could not copy itself into ZBrush's ZPlugs64 folder: Windows did not allow writing there."]]
+[If, zrsTick == -2, [FileExecute, zrsDll, "RSLog", "Jef found no ZPlugs64 folder in this ZBrush, so it could not install itself: load Jef.txt at each start."]]
+[If, zrsTick == -3, [FileExecute, zrsDll, "RSLog", "Jef.zsc was not found next to the Jef_Data folder, so Jef could not install itself. Load Jef.txt once more."]]
+
+// Sets the variables for the base layout: the image fitted to the document,
+// unscaled (ratio 1, model position = anchor position).
+// Warns if the DLL ZBrush has loaded is not the one this build expects:
+// once the overlay has run, ZBrush keeps the old DLL until it restarts.
+[RoutineDef, ZRSCheckDll,
+	[VarSet, zrsTick, [FileExecute, zrsDll, "RSVersion"]]
+	[If, zrsTick != zrsDllBuild,
+		[FileExecute, zrsDll, "RSStatus", [StrMerge, "~Jef: the helper DLL is build ", zrsTick, ", this plugin needs ", zrsDllBuild, ". Restart ZBrush."]]
+	]
+]
+
+[RoutineDef, ZRSBase,
+	[VarSet, zrsRatio, 1]
+	[VarSet, zrsSx, 0]
+	[VarSet, zrsPx, 0]
+	[VarSet, zrsPy, 0]
+	[VarSet, zrsAx, 0]
+	[VarSet, zrsAy, 0]
+]
+
+// Records the current view as the anchor, in the DLL's anchor.txt.
+[RoutineDef, ZRSAnchorNow,
+	[TransformGet, zrsPx, zrsPy, zrsPz, zrsSx, zrsSy, zrsSz, zrsRx, zrsRy, zrsRz]
+	[VarSet, zrsArgs, [StrMerge, zrsSx, " ", zrsPx, " ", zrsPy, " ", zrsRx, " ", zrsRy]]
+	[FileExecute, zrsDll, "RSAnchorSave", [StrMerge, zrsArgs, " ", zrsRz]]
+	[FileExecute, zrsDll, "RSOverlayResetOffset"]
+	[VarSet, zrsMsg, [StrMerge, "Anchored: model scale ", zrsSx, ", position ", zrsPx, ", ", zrsPy]]
+]
+
+// Sends the Gamma and Saturation sliders to the DLL (in percent).
+[RoutineDef, ZRSLevels,
+	[VarSet, zrsTick, [IGet, "JEF:Image Adjust:Gamma"] * 100 + 0.5]
+	[FileExecute, zrsDll, "RSDisplay", [StrMerge, "gamma ", zrsTick]]
+	[VarSet, zrsTick, [IGet, "JEF:Image Adjust:Saturation"] + 0.5]
+	[FileExecute, zrsDll, "RSDisplay", [StrMerge, "sat ", zrsTick]]
+	[VarSet, zrsTick, [IGet, "JEF:Image Adjust:Model Opacity"] * 100 + 0.5]
+	[FileExecute, zrsDll, "RSDisplay", [StrMerge, "modelop ", zrsTick]]
+]
+
+// Add to Current View assigns all selected files to the snapped view.
+[RoutineDef, ZRSAddCurrent,
+	[VarSet, zrsResult, 0]
+	[VarSet, zrsView, [FileExecute, zrsDll, "RSPanelAddView"]]
+	[If, zrsView < 0, [VarSet, zrsView, [FileExecute, zrsDll, "RSViewNow", "slot"]]]
+	[If, [IGet, Transform:Edit] == 0,
+		[FileExecute, zrsDll, "RSEditRequired", "", [IGetHotkey, "Transform:Edit"]]
+		,
+		[If, zrsView < 0,
+			[FileExecute, zrsDll, "RSStatus", "~Jef: snap the camera to a view first (Front, Back, Right, Left, Top or Bottom)."]
+			,
+			[TransformGet, zrsPx, zrsPy, zrsPz, zrsSx, zrsSy, zrsSz, zrsRx, zrsRy, zrsRz]
+			// StrMerge accepts at most twelve arguments.
+			[VarSet, zrsRot, [StrMerge, zrsRx, " ", zrsRy, " ", zrsRz]]
+			[VarSet, zrsArgs, [StrMerge, zrsView, " ", zrsSx, " ", zrsPx, " ", zrsPy, " ", zrsRot]]
+			[If, [FileExecute, zrsDll, "RSViewPrep", zrsArgs] == 1,
+				[VarSet, zrsResult, [FileExecute, zrsDll, "RSViewImage", "pick"]]
+			]
+		]
+	]
+]
+
+// Layer:Clear can drop the model out of Edit mode. ZRSRestore puts it back:
+// if Edit is off after the clear, it draws the current tool at the model's
+// saved position with a canvas drag (in Draw mode, which ZBrush returns to
+// when Edit turns off; Transform:Draw is pressed only where that path exists),
+// turns Edit on and restores the transform saved before the clear (zrsK*).
+[RoutineDef, ZRSRestore,
+	[VarSet, zrsEditFill, [IGet, Transform:Edit]]
+	[If, zrsEditFill == 0,
+		[If, [IExists, "Transform:Draw"], [IPress, Transform:Draw]]
+		[CanvasClick, zrsKx, zrsKy, zrsKx + 40, zrsKy + 40]
+		[IPress, Transform:Edit]
+		[TransformSet, zrsKx, zrsKy, zrsKz, zrsKsx, zrsKsy, zrsKsz, zrsKrx, zrsKry, zrsKrz]
+	]
+	[VarSet, zrsEditAfter, [IGet, Transform:Edit]]
+]
+
+// Clears the canvas layer: anything baked into the canvas (an image plane, a
+// fill, earlier drops of the tool) goes, so only the model is left in front
+// of the reference. The background is not changed, so a project saved with
+// the overlay on looks as it always does.
+[RoutineDef, ZRSKeyBackground,
+	[VarSet, zrsCleared, [IExists, "Layer:Clear"]]
+	[If, zrsCleared, [IPress, "Layer:Clear"]]
+]
+
+// Projects saved by builds before 91 have the magenta key colour as their
+// background: this puts back the one saved then (grey 48 if none was).
+[RoutineDef, ZRSRestoreBackground,
+	[VarSet, zrsOk, [IExists, "Document:Back"]]
+	[If, zrsOk, [If, [IGet, "Document:Back"] != 16711935, [VarSet, zrsOk, 0]]]
+	[VarSet, zrsTick, [FileExecute, zrsDll, "RSValue", "back"]]
+	[If, zrsTick <= 0, [VarSet, zrsTick, 48]]
+	[If, zrsTick >= 256, [VarSet, zrsTick, 48]]
+	[If, zrsOk,
+		[IColorSet, zrsTick, zrsTick, zrsTick]
+		[IPress, "Document:Back"]
+		[IColorSet, 255, 255, 255]
+		[If, [IExists, "Document:Range"], [ISet, "Document:Range", [FileExecute, zrsDll, "RSValue", "range"]]]
+	]
+]
+
+// Sets Width, Height and Turn (Image) to the showing view's image. Only
+// with zrsBusy set (setting a slider runs its command).
+[RoutineDef, ZRSImageSliders,
+	[VarSet, zrsTick, [FileExecute, zrsDll, "RSImage", "width"]]
+	[If, zrsTick > 0, [ISet, "JEF:Image Adjust:Placement Debug:Width", zrsTick]]
+	[VarSet, zrsTick, [FileExecute, zrsDll, "RSImage", "height"]]
+	[If, zrsTick > 0, [ISet, "JEF:Image Adjust:Placement Debug:Height", zrsTick]]
+	[If, [FileExecute, zrsDll, "RSImage", "width"] > 0,
+		[ISet, "JEF:Image Adjust:Placement Debug:Turn", [FileExecute, zrsDll, "RSImage", "turn"]]
+		[ISet, "JEF:Image Adjust:Placement Debug:X", [FileExecute, zrsDll, "RSImage", "x"]]
+		[ISet, "JEF:Image Adjust:Placement Debug:Y", [FileExecute, zrsDll, "RSImage", "y"]]
+	]
+]
+
+// zrsAny: 1 if any view has an image, else 0.
+[RoutineDef, ZRSAnyImage,
+	[VarSet, zrsAny, 0]
+	[If, [FileExecute, zrsDll, "RSViewUsed", "0"], [VarSet, zrsAny, 1]]
+	[If, [FileExecute, zrsDll, "RSViewUsed", "1"], [VarSet, zrsAny, 1]]
+	[If, [FileExecute, zrsDll, "RSViewUsed", "2"], [VarSet, zrsAny, 1]]
+	[If, [FileExecute, zrsDll, "RSViewUsed", "3"], [VarSet, zrsAny, 1]]
+	[If, [FileExecute, zrsDll, "RSViewUsed", "4"], [VarSet, zrsAny, 1]]
+	[If, [FileExecute, zrsDll, "RSViewUsed", "5"], [VarSet, zrsAny, 1]]
+]
+
+// Shows what can be used now and hides the rest: only Overlay (and Guide and
+// About) until Overlay is requested. While waiting for Edit, show Overlay Off
+// so the user can cancel. PureRef settings only in PureRef Mode, Board Mode's (Clear Board; Add Images,
+// Edit, Save and Load are on the board's own bar) only in Board Mode, and Swap Side in either (both have
+// the panel). Board Widescreen shows in every mode (it goes to Board Mode). The status box
+// (RSStatus) is not affected: it shows Overlay's progress and short notices.
+[RoutineDef, ZRSShowHide,
+	[If, [FileExecute, zrsDll, "RSIsOn", "overlay"], [IShow, "JEF:Overlay Off"], [IHide, "JEF:Overlay Off"]]
+	[VarSet, zrsOk, [FileExecute, zrsDll, "RSIsOn", "overlayactive"]]
+	[VarSet, zrsB, zrsOk * [FileExecute, zrsDll, "RSIsOn", "pureref"]]
+	[VarSet, zrsC, zrsOk * [FileExecute, zrsDll, "RSIsOn", "board"]]
+	[If, zrsOk,
+		[IShow, "JEF:Classic Mode"]
+		[IShow, "JEF:PureRef Mode"]
+		[IShow, "JEF:Board Mode"]
+		[IShow, "JEF:Switch Mode"]
+		[IShow, "JEF:Board Widescreen"]
+		[IShow, "JEF:Reset"]
+		[IShow, "JEF:Auto Persp"]
+		[IShow, "JEF:Load Images"]
+		[IShow, "JEF:Image Adjust"]
+		,
+		[IHide, "JEF:Classic Mode"]
+		[IHide, "JEF:PureRef Mode"]
+		[IHide, "JEF:Board Mode"]
+		[IHide, "JEF:Switch Mode"]
+		[IHide, "JEF:Board Widescreen"]
+		[IHide, "JEF:Reset"]
+		[IHide, "JEF:Auto Persp"]
+		[IHide, "JEF:Load Images"]
+		[IHide, "JEF:Image Adjust"]
+	]
+	[If, zrsB,
+		[IShow, "JEF:PureRef"]
+
+
+		,
+		[IHide, "JEF:PureRef"]
+
+
+	]
+	[If, zrsB + zrsC, [IShow, "JEF:Swap Side"], [IHide, "JEF:Swap Side"]]
+	[If, zrsC,
+		[IShow, "JEF:Clear Board"]
+		,
+		[IHide, "JEF:Clear Board"]
+	]
+	// Move + Scale Gizmo is for Classic. The PureRef icons also call Auto Fit.
+	[If, zrsOk - zrsB - zrsC,
+		[IShow, "JEF:Move + Scale Gizmo"]
+		,
+		[IHide, "JEF:Move + Scale Gizmo"]
+	]
+	[If, zrsOk - zrsB - zrsC, [IShow, "JEF:Auto Fit to Model"], [IHide, "JEF:Auto Fit to Model"]]
+	// PureRef Mode greyed until some view has an image (its tooltip says
+	// why); ZRSPressPureRef checks the same for its hotkey and Switch Mode.
+	[VarSet, zrsAny, 0]
+	[If, zrsOk, [RoutineCall, ZRSAnyImage]]
+	[If, zrsAny, [IEnable, "JEF:PureRef Mode"], [IDisable, "JEF:PureRef Mode"]]
+]
+
+// Lights (orange) every switch that is on in the DLL and darkens the rest.
+// Only called with zrsBusy set: setting a switch can run its commands, which
+// then do nothing (a routine running again inside itself broke it: "The
+// number of inputs exceeds the number of inputs defined", build 108).
+[RoutineDef, ZRSLightSwitches,
+	[ISet, "JEF:Overlay", [FileExecute, zrsDll, "RSIsOn", "overlay"]]
+	[ISet, "JEF:Overlay Off", [FileExecute, zrsDll, "RSIsOn", "overlayoff"]]
+	[ISet, "JEF:Classic Mode", [FileExecute, zrsDll, "RSIsOn", "classic"]]
+	[ISet, "JEF:PureRef Mode", [FileExecute, zrsDll, "RSIsOn", "pureref"]]
+	[ISet, "JEF:Board Mode", [FileExecute, zrsDll, "RSIsOn", "board"]]
+	[ISet, "JEF:Auto Persp", [FileExecute, zrsDll, "RSIsOn", "autopersp"]]
+	[ISet, "JEF:PureRef:Multiview", [FileExecute, zrsDll, "RSIsOn", "multi"]]
+	[ISet, "JEF:PureRef:3D Auto Track", [FileExecute, zrsDll, "RSIsOn", "auto3d"]]
+	[ISet, "JEF:PureRef:Symmetry", [FileExecute, zrsDll, "RSIsOn", "symmetry"]]
+
+
+
+
+
+
+
+
+
+
+
+
+	[If, [FileExecute, zrsDll, "RSIsOn", "overlayactive"], [RoutineCall, ZRSImageSliders]]
+	[RoutineCall, ZRSShowHide]
+]
+
+// After a load that worked (zrsResult 1 or more): when that makes two views
+// with images, Multiview shows them in its arrow order.
+[RoutineDef, ZRSAutoPair,
+	[If, zrsResult >= 1,
+		[VarSet, zrsStepUsed, 0]
+		[VarSet, zrsStepCur, -1]
+		[VarSet, zrsStepOther, -1]
+		[Loop, 6,
+			[VarSet, zrsStepN, [FileExecute, zrsDll, "RSViewOrder", [StrMerge, zrsStepI, ""]]]
+			[If, [FileExecute, zrsDll, "RSViewUsed", [StrMerge, zrsStepN, ""]],
+				[VarSet, zrsStepUsed, zrsStepUsed + 1]
+				[If, zrsStepUsed == 1, [VarSet, zrsStepCur, zrsStepN]]
+				[If, zrsStepUsed == 2, [VarSet, zrsStepOther, zrsStepN]]
+			]
+		, zrsStepI]
+		[If, zrsStepUsed == 2,
+			[VarSet, zrsStepN, [FileExecute, zrsDll, "RSViewNow", "slot"]]
+			[If, zrsStepN == zrsStepOther,
+				[VarSet, zrsStepOther, zrsStepCur]
+				[VarSet, zrsStepCur, zrsStepN]
+			]
+			[FileExecute, zrsDll, "RSDisplay", [StrMerge, "a ", zrsStepCur]]
+			[FileExecute, zrsDll, "RSDisplay", [StrMerge, "b ", zrsStepOther]]
+			[FileExecute, zrsDll, "RSLog", [StrMerge, "two images: multiview upper ", zrsStepCur, ", lower ", zrsStepOther]]
+			[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]]
+		]
+	]
+]
+
+// ---------------------------------------------------------------------------
+// Interface: the Jef menu, in ZBrush's menu bar (which keeps its menus in
+// alphabetical order)
+// ---------------------------------------------------------------------------
+[IPalette, "JEF"]
+
+// Shows the image of the view snapped to now (TransformGet's angles stand in
+// if the DLL cannot read ZBrush's rotation).
+[RoutineDef, ZRSShowCurrentView,
+	[TransformGet, zrsPx, zrsPy, zrsPz, zrsSx, zrsSy, zrsSz, zrsRx, zrsRy, zrsRz]
+	[FileExecute, zrsDll, "RSViewNow", [StrMerge, "go ", zrsRx, " ", zrsRy, " ", zrsRz]]
+]
+
+// Overlay: the DLL draws the reference into what ZBrush puts on screen,
+// behind the model, reading ZBrush's camera, canvas and depth itself. This
+// sends it the document's size and the layout for the current camera, and
+// shows the image of the view snapped to now. The DLL's status box says what
+// is happening until the press is done.
+[RoutineDef, ZRSOverlayGo,
+	// Each step is logged (nav_log.txt), so a press that stops shows where.
+	[FileExecute, zrsDll, "RSLog", [StrMerge, "overlay pressed, ", zrsBuild]]
+	[RoutineCall, ZRSCheckDll]
+	[FileExecute, zrsDll, "RSOverlayStop"]
+	[If, [IGet, Transform:Edit] == 0,
+		[FileExecute, zrsDll, "RSOverlayWait", "notice", [IGetHotkey, "Transform:Edit"]]
+		,
+		[RoutineCall, ZRSRestoreBackground]
+		[TransformGet, zrsKx, zrsKy, zrsKz, zrsKsx, zrsKsy, zrsKsz, zrsKrx, zrsKry, zrsKrz]
+		[RoutineCall, ZRSKeyBackground]
+		[RoutineCall, ZRSRestore]
+		[FileExecute, zrsDll, "RSLog", [StrMerge, "overlay: canvas layer cleared ", zrsCleared, ", edit after ", zrsEditAfter]]
+		[VarSet, zrsAutoAnchored, 0]
+		[If, [FileExecute, zrsDll, "RSAnchorGet", "0"] <= 0,
+			[RoutineCall, ZRSAnchorNow]
+			[VarSet, zrsAutoAnchored, 1]
+		]
+		[TransformGet, zrsPx, zrsPy, zrsPz, zrsSx, zrsSy, zrsSz, zrsRx, zrsRy, zrsRz]
+		[If, [FileExecute, zrsDll, "RSAnchorGet", "0"] > 0,
+			[VarSet, zrsRatio, zrsSx / [FileExecute, zrsDll, "RSAnchorGet", "0"]]
+			[VarSet, zrsAx, [FileExecute, zrsDll, "RSAnchorGet", "1"]]
+			[VarSet, zrsAy, [FileExecute, zrsDll, "RSAnchorGet", "2"]]
+			,
+			[RoutineCall, ZRSBase]
+			[VarSet, zrsSx, 0]
+		]
+		[RoutineCall, ZRSLevels]
+		[VarSet, zrsArgs, [StrMerge, [IGet, Document:Width], " ", [IGet, Document:Height], " ", zrsRatio, " ", zrsPx]]
+		[VarSet, zrsArgs, [StrMerge, zrsArgs, " ", zrsPy, " ", zrsAx, " ", zrsAy, " ", zrsSx]]
+		[VarSet, zrsResult, [FileExecute, zrsDll, "RSOverlayStart", zrsArgs]]
+		[FileExecute, zrsDll, "RSLog", [StrMerge, "overlay: start result ", zrsResult, " (", zrsArgs, ")"]]
+		[If, zrsResult > 0,
+			[RoutineCall, ZRSShowCurrentView]
+			[If, zrsAutoAnchored,
+				[FileExecute, zrsDll, "RSStatus", "~Jef: overlay on (no anchor was set: anchored at the current view)."]
+				,
+				[FileExecute, zrsDll, "RSStatus", "~Jef: overlay on."]
+			]
+			,
+			[FileExecute, zrsDll, "RSStatus", [StrMerge, "~Jef: the overlay could not start (", zrsResult, "): this ZBrush is not one Jef can read. Please send nav_log.txt."]]
+		]
+	]
+]
+
+
+// Switches light orange while on. Each starts as the DLL's setting (RSIsOn),
+// and every press ends by setting all of them from the DLL
+// (ZRSLightSwitches), since ZBrush can put a pressed switch back to how it
+// started (build 111: Overlay never lit). A switch is never read: [IGet] on
+// a switch can flip it (build 112: both Classic and PureRef lit, and pressing
+// the wrongly lit Classic only ran its off commands). Setting a switch can run
+// its commands, so while a press is being handled (zrsBusy) switch commands do
+// nothing, and every command is safe to run again (it only applies what the
+// DLL already says, or pressing the lit one just relights it). ZBrush 2021
+// and later show a switch given a width disabled (greyed) until IEnable (end
+// of this file).
+
+// What each switch's press does. A switch's on and off commands are the
+// same: which one ZBrush runs says nothing, since loading the plugin for a
+// press puts the switch back to how it started first (build 113: the first
+// Overlay press ran its off commands, so Overlay took two presses).
+
+// Starts the overlay, or finds the canvas again when it is on.
+[RoutineDef, ZRSPressOverlay,
+	[RoutineCall, ZRSOverlayGo]
+]
+[RoutineDef, ZRSPressOverlayOff,
+	[If, [FileExecute, zrsDll, "RSIsOn", "overlay"],
+		[VarSet, zrsEditAfter, [FileExecute, zrsDll, "RSIsOn", "overlayactive"]]
+		[FileExecute, zrsDll, "RSOverlayStop"]
+		[FileExecute, zrsDll, "RSStatus", ""]
+		[If, zrsEditAfter, [RoutineCall, ZRSRestoreBackground]]
+	]
+]
+
+// The grey the panel modes fill the canvas with: the background saved by
+// builds before 91 (values.txt). RSValue gives 0 when there is none, which
+// the DLL takes as its default grey, 48.
+[RoutineDef, ZRSPanelBack,
+	[VarSet, zrsTick, [FileExecute, zrsDll, "RSValue", "back"]]
+	[If, zrsTick < 256, [FileExecute, zrsDll, "RSDisplay", [StrMerge, "back ", zrsTick]]]
+]
+
+// Not until some view has an image (the button is greyed then too).
+[RoutineDef, ZRSPressPureRef,
+	[RoutineCall, ZRSAnyImage]
+	[If, zrsAny,
+		[RoutineCall, ZRSPanelBack]
+		[FileExecute, zrsDll, "RSDisplay", "mode 1"]
+		,
+		[FileExecute, zrsDll, "RSStatus", "~Jef: load an image and calibrate it in Classic Mode before using PureRef Mode (see Guide)."]
+	]
+]
+// Board Mode: PureRef's panel, holding the images put on the board.
+[RoutineDef, ZRSPressBoard,
+	[RoutineCall, ZRSPanelBack]
+	[FileExecute, zrsDll, "RSDisplay", "mode 2"]
+	[FileExecute, zrsDll, "RSBoard", "show"]
+]
+// Ask for the command path of the switch that supplies the projection bit.
+// If the DLL can't resolve it, fall back to where ZBrush versions have kept
+// the Persp button (2023 has no Draw:Persp).
+[RoutineDef, ZRSFindPersp,
+	[VarSet, zrsPersp, ""]
+	[MemCreate, zrsPerspPathMem, 256, 0]
+	[If, [FileExecute, zrsDll, "RSPerspectivePath", "", 0, zrsPerspPathMem] == 1,
+		[MemReadString, zrsPerspPathMem, zrsPersp, 0, 0]
+	]
+	[MemDelete, zrsPerspPathMem]
+	[If, [StrLength, zrsPersp] == 0,
+		[If, [IExists, "Draw:Perspective"], [VarSet, zrsPersp, "Draw:Perspective"]]
+		[If, [IExists, "Transform:Persp"], [VarSet, zrsPersp, "Transform:Persp"]]
+		[If, [IExists, "Transform:Perspective"], [VarSet, zrsPersp, "Transform:Perspective"]]
+		[If, [IExists, "Draw:Persp"], [VarSet, zrsPersp, "Draw:Persp"]]
+	]
+]
+
+[RoutineDef, ZRSSetPersp,
+	[RoutineCall, ZRSFindPersp]
+	[If, [StrLength, zrsPersp] > 0,
+		[If, [IGet, zrsPersp] != zrsPerspTarget, [ISet, zrsPersp, zrsPerspTarget]]
+		[IUpdate, 2]
+	]
+	[VarSet, zrsPerspVerified, [FileExecute, zrsDll, "RSVerifyPerspective", zrsPerspOperation, zrsPerspTarget]]
+	// No native projection read: confirm by the button the fallback found.
+	[If, zrsPerspVerified == 0,
+		[If, [FileExecute, zrsDll, "RSProjectionState"] < 0,
+			[If, [StrLength, zrsPersp] > 0,
+				[If, [IGet, zrsPersp] == zrsPerspTarget, [VarSet, zrsPerspVerified, 1]]
+			]
+		]
+	]
+]
+
+// The projection now into zrsPerspNow (1 on, 0 off, -1 unknown): the native
+// read, else the Persp button's own state.
+[RoutineDef, ZRSPerspState,
+	[VarSet, zrsPerspNow, [FileExecute, zrsDll, "RSProjectionState"]]
+	[If, zrsPerspNow < 0,
+		[RoutineCall, ZRSFindPersp]
+		[If, [StrLength, zrsPersp] > 0,
+			[If, [IGet, zrsPersp], [VarSet, zrsPerspNow, 1], [VarSet, zrsPerspNow, 0]]
+		]
+	]
+]
+
+// Diagnostics: logs zrsLogLabel with ZBrush's TransformGet values, then the
+// DLL logs the camera as it reads it from memory (RSLogCamera). Only while
+// the hidden logging setting is on: each TransformGet is also kept in
+// TransformSet's history, so it is not called when nothing is logged.
+[RoutineDef, ZRSLogCam,
+	[If, [FileExecute, zrsDll, "RSIsOn", "logging"],
+		[TransformGet, zrsLogX, zrsLogY, zrsLogZ, zrsLogSX, zrsLogSY, zrsLogSZ, zrsLogRX, zrsLogRY, zrsLogRZ]
+		[FileExecute, zrsDll, "RSLogCamera", [StrMerge, [StrMerge, zrsLogLabel, " | ZBrush pos ", zrsLogX, " ", zrsLogY, " ", zrsLogZ],
+			[StrMerge, " scale ", zrsLogSX, " ", zrsLogSY, " ", zrsLogSZ],
+			[StrMerge, " rot ", zrsLogRX, " ", zrsLogRY, " ", zrsLogRZ, " edit ", [IGet, Transform:Edit]]]]
+	]
+]
+
+// Each mode remembers its last projection. Only change it when necessary.
+[RoutineDef, ZRSAutoPersp,
+	[If, [FileExecute, zrsDll, "RSIsOn", "autopersp"],
+		[If, [FileExecute, zrsDll, "RSIsOn", "overlayactive"],
+			[VarSet, zrsPerspTarget, [FileExecute, zrsDll, "RSIsOn", "perspwanted"]]
+			[If, [FileExecute, zrsDll, "RSProjectionState"] != zrsPerspTarget,
+				[VarSet, zrsPerspOperation, "set"]
+				[RoutineCall, ZRSSetPersp]
+			]
+			,
+			[FileExecute, zrsDll, "RSLog", "auto persp: the overlay is off"]
+		]
+	]
+]
+
+[RoutineDef, ZRSPressClassic,
+	[FileExecute, zrsDll, "RSDisplay", "mode 0"]
+	[RoutineCall, ZRSAutoPersp]
+	[If, [FileExecute, zrsDll, "RSIsOn", "overlayactive"],
+		[If, [FileExecute, zrsDll, "RSOverlayInfo", "39"] <= 0,
+			[If, [IGet, Transform:Edit], [RoutineCall, ZRSShowCurrentView]]
+		]
+	]
+]
+
+// Turns Move + Scale Gizmo off when it is on, else on.
+[RoutineDef, ZRSPressAdjust,
+	[If, [FileExecute, zrsDll, "RSIsOn", "adjust"],
+		[FileExecute, zrsDll, "RSAdjust", "0"]
+		,
+		[VarSet, zrsTick, [FileExecute, zrsDll, "RSAdjust", "2"]]
+		[If, zrsTick == 1,
+			[FileExecute, zrsDll, "RSAdjust", "1"]
+			,
+			[If, zrsTick == 0, [FileExecute, zrsDll, "RSStatus", "~Jef: no reference image is showing. Snap to a view that has one."]]
+			[If, zrsTick == -2, [FileExecute, zrsDll, "RSStatus", "~Jef: Move + Scale Gizmo works in Classic Mode."]]
+		]
+	]
+]
+
+// Overlay and Overlay Off: the lit one says whether the overlay is on.
+[ISwitch, "JEF:Overlay", [FileExecute, zrsDll, "RSIsOn", "overlay"],
+	"Turn on Overlay now. References and controls appear when the Edit button lights up. Press again to find the canvas again.",
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressOverlay] [RoutineCall, ZRSAutoPersp] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressOverlay] [RoutineCall, ZRSAutoPersp] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]]
+	, 0, 0.5
+]
+
+[ISwitch, "JEF:Overlay Off", [FileExecute, zrsDll, "RSIsOn", "overlayoff"],
+	"Turn off Overlay or cancel waiting for Edit.",
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressOverlayOff] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressOverlayOff] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]]
+	, 0, 0.5
+]
+
+// Classic Mode, PureRef Mode and Board Mode are one choice: the lit one is
+// the mode. Switch Mode goes between Classic and PureRef ([ by default).
+[ISwitch, "JEF:Classic Mode", [FileExecute, zrsDll, "RSIsOn", "classic"],
+	"Classic Mode: the reference shows behind the model.",
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressClassic] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressClassic] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]]
+	, 0, 0.333
+]
+[ISwitch, "JEF:PureRef Mode", [FileExecute, zrsDll, "RSIsOn", "pureref"],
+	"PureRef Mode: the reference shows in a panel at the side, zoomed and panned with the camera. Drag the inner border to resize the panel. Greyed out until you load an image and calibrate it in Classic Mode (see Guide).",
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressPureRef] [RoutineCall, ZRSAutoPersp] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressPureRef] [RoutineCall, ZRSAutoPersp] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]]
+	, 0, 0.333
+]
+[ISwitch, "JEF:Board Mode", [FileExecute, zrsDll, "RSIsOn", "board"],
+	"Board Mode: a board of your own images in the side panel. Drag an image to move it, drag empty board (or middle drag) to move across it. Its bar adds, edits, saves and loads. ]: widescreen.",
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressBoard] [RoutineCall, ZRSAutoPersp] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressBoard] [RoutineCall, ZRSAutoPersp] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]]
+	, 0, 0.333
+]
+// Classic Mode to PureRef Mode, PureRef Mode to Classic Mode, Board Mode back
+// to the mode it was opened from.
+[IButton, "JEF:Switch Mode", "Switch between Classic Mode and PureRef Mode.",
+	[If, zrsBusy == 0,
+		[VarSet, zrsBusy, 1]
+		// zrsTick 1: to PureRef Mode, 0: to Classic Mode. From Board Mode: back
+		// to the mode it was opened from (beforeboard is 1 for PureRef; up to
+		// build 407 this tested it == 0, so Board Mode opened from Classic went
+		// to PureRef), Classic if PureRef has no image to show yet.
+		[VarSet, zrsTick, [FileExecute, zrsDll, "RSIsOn", "classic"]]
+		[If, [FileExecute, zrsDll, "RSIsOn", "board"],
+			[RoutineCall, ZRSAnyImage]
+			[VarSet, zrsTick, [FileExecute, zrsDll, "RSIsOn", "beforeboard"] * zrsAny]
+		]
+		[If, zrsTick,
+			[RoutineCall, ZRSPressPureRef] [RoutineCall, ZRSAutoPersp]
+			,
+			[RoutineCall, ZRSPressClassic]
+		]
+		[RoutineCall, ZRSLightSwitches]
+		[VarSet, zrsBusy, 0]
+	]
+	, 0, 1
+]
+
+// Single and batch results are displayed after returning to the user's view.
+// ZBrush supplies the active binding and the DLL checks the final projection.
+[RoutineDef, ZRSShowFitResult,
+	[RoutineCall, ZRSFindPersp]
+	[VarSet, zrsPerspKey, 0]
+	[If, [StrLength, zrsPersp] > 0, [VarSet, zrsPerspKey, [IGetHotkey, zrsPersp]]]
+	[FileExecute, zrsDll, "RSAutoFitStatus", [StrMerge, zrsFittingAll, "|", zrsPersp, "|", zrsMsg], zrsPerspKey]
+]
+
+[RoutineDef, ZRSFitReference,
+	[If, zrsBusy == 0,
+		[VarSet, zrsBusy, 1]
+		[If, zrsFittingAll == 0, [FileExecute, zrsDll, "RSStatus", "Fitting reference to model..."]]
+		// Keep the original camera and perspective while Auto Fit captures
+		// the model from a reproducible starting zoom.
+		[TransformGet, zrsKx, zrsKy, zrsKz, zrsKsx, zrsKsy, zrsKsz, zrsKrx, zrsKry, zrsKrz]
+		[VarSet, zrsLogLabel, [StrMerge, "fit start, view ", zrsFitView, ", batch ", zrsFittingAll]]
+		[RoutineCall, ZRSLogCam]
+		// Use a flat view when the switch is available, then restore it.
+		// Auto Fit All does this once for the whole batch (ZRSFitAll).
+		[If, zrsFittingAll == 0, [VarSet, zrsFitRestoreError, 0]]
+		[VarSet, zrsFitNeedsRestore, 0]
+		[VarSet, zrsPerspWas, -1]
+		[If, zrsFittingAll == 0,
+			[RoutineCall, ZRSPerspState]
+			[VarSet, zrsPerspWas, zrsPerspNow]
+		]
+		[If, zrsPerspWas == 1,
+			[VarSet, zrsPerspTarget, 0]
+			[VarSet, zrsPerspOperation, "set"]
+			[RoutineCall, ZRSSetPersp]
+			[If, [StrLength, zrsPersp] > 0, [VarSet, zrsFitNeedsRestore, 1]]
+		]
+		[VarSet, zrsLogLabel, [StrMerge, "fit after persp, was ", zrsPerspWas]]
+		[RoutineCall, ZRSLogCam]
+		[VarSet, zrsView, [FileExecute, zrsDll, "RSViewNow", "peek"]]
+		[FileExecute, zrsDll, "RSLog", [StrMerge, "fit: RSViewNow peek ", zrsView, ", K scale ", zrsKsx, ", K rot ", zrsKrx, " ", zrsKry, " ", zrsKrz]]
+		[If, zrsKsx <= 0, [VarSet, zrsView, -1]]
+		[VarSet, zrsOk, 0]
+		[VarSet, zrsTick, -3]
+		[FileExecute, zrsDll, "RSLogPlacement", "now auto fit pressed, before framing"]
+		[If, zrsView >= 0,
+			// Measure the model from a centred wide view, then zoom to fill
+			// the canvas. If the model reaches an edge, probe once at half zoom.
+			[VarSet, zrsFitProbe, 0.4]
+			[Loop, 2,
+				[VarSet, zrsSx, [FileExecute, zrsDll, "RSAutoFitFrame", [StrMerge, "probe ", zrsFitProbe]]]
+				[If, zrsSx <= 0, [VarSet, zrsTick, zrsSx] [LoopExit]]
+				[VarSet, zrsPx, [FileExecute, zrsDll, "RSAutoFitFrame", "1"]]
+				[VarSet, zrsPy, [FileExecute, zrsDll, "RSAutoFitFrame", "2"]]
+				[VarSet, zrsOk, 1]
+				[TransformSet, zrsPx, zrsPy, zrsKz, zrsSx, zrsKsy * zrsSx / zrsKsx, zrsKsz * zrsSx / zrsKsx, zrsKrx, zrsKry, zrsKrz]
+				[IUpdate, 2]
+				[VarSet, zrsLogLabel, [StrMerge, "fit probe set, probe ", zrsFitProbe, " scale ", zrsSx]]
+				[RoutineCall, ZRSLogCam]
+				[VarSet, zrsArgs, [StrMerge, "model ", zrsSx, " ", zrsPx, " ", zrsPy]]
+				[VarSet, zrsSx, [FileExecute, zrsDll, "RSAutoFitFrame", zrsArgs]]
+				[If, zrsSx > 0,
+					[VarSet, zrsPx, [FileExecute, zrsDll, "RSAutoFitFrame", "1"]]
+					[VarSet, zrsPy, [FileExecute, zrsDll, "RSAutoFitFrame", "2"]]
+					[TransformSet, zrsPx, zrsPy, zrsKz, zrsSx, zrsKsy * zrsSx / zrsKsx, zrsKsz * zrsSx / zrsKsx, zrsKrx, zrsKry, zrsKrz]
+					[IUpdate, 2]
+					[VarSet, zrsLogLabel, [StrMerge, "fit model framed, scale ", zrsSx]]
+					[RoutineCall, ZRSLogCam]
+					[VarSet, zrsArgs, [StrMerge, "model ", zrsSx, " ", zrsPx, " ", zrsPy]]
+					[FileExecute, zrsDll, "RSLog", [StrMerge, "auto fit pressed: model framed, persp was ", zrsPerspWas, " (", zrsPersp, "), ", zrsBuild]]
+					[VarSet, zrsTick, [FileExecute, zrsDll, "RSAutoFit", zrsArgs]]
+					[VarSet, zrsLogLabel, [StrMerge, "fit computed, result ", zrsTick]]
+					[RoutineCall, ZRSLogCam]
+					[LoopExit]
+				]
+				[VarSet, zrsTick, zrsSx]
+				[If, zrsTick != -5, [LoopExit]]
+				[VarSet, zrsFitProbe, zrsFitProbe * 0.5]
+			]
+		]
+		[VarSet, zrsFitResult, zrsTick]
+		[If, zrsOk,
+			[TransformSet, zrsKx, zrsKy, zrsKz, zrsKsx, zrsKsy, zrsKsz, zrsKrx, zrsKry, zrsKrz]
+			[IUpdate, 2]
+			[VarSet, zrsLogLabel, [StrMerge, "fit view put back to K rot ", zrsKrx, " ", zrsKry, " ", zrsKrz]]
+			[RoutineCall, ZRSLogCam]
+		]
+		[If, zrsPerspWas >= 0,
+			[RoutineCall, ZRSPerspState]
+			[If, zrsPerspNow != zrsPerspWas, [VarSet, zrsFitNeedsRestore, 1]]
+			[If, zrsFitNeedsRestore,
+				[VarSet, zrsPerspTarget, zrsPerspWas]
+				[VarSet, zrsPerspOperation, "restore"]
+				[RoutineCall, ZRSSetPersp]
+				[If, zrsPerspVerified == 0, [VarSet, zrsFitRestoreError, 1]]
+			]
+		]
+		[FileExecute, zrsDll, "RSAutoFitFrame", "done"]
+		[VarSet, zrsLogLabel, [StrMerge, "fit end, result ", zrsTick, ", restore error ", zrsFitRestoreError]]
+		[RoutineCall, ZRSLogCam]
+		[If, zrsTick == 1, [FileExecute, zrsDll, "RSLogPlacement", "auto fit done, view put back"]]
+		[If, zrsFittingAll == 0,
+			[VarSet, zrsMsg, ""]
+			[If, zrsTick == -10, [VarSet, zrsMsg, "Auto Fit: ZBrush did not move to the view the image was loaded at. Zoom out to show the whole model and try again."]]
+			[If, zrsTick == 1, [VarSet, zrsMsg, "Auto Fit applied. To undo, turn on Move + Scale Gizmo and press Ctrl+Z."]]
+			[If, zrsTick == -1, [VarSet, zrsMsg, "Auto Fit: turn Overlay on first."]]
+			[If, zrsTick == -2, [VarSet, zrsMsg, "Auto Fit: switch to Classic Mode first."]]
+			[If, zrsTick == -3, [VarSet, zrsMsg, "Auto Fit: snap to a view with a loaded reference."]]
+			[If, zrsTick == -4, [VarSet, zrsMsg, "Auto Fit: model depth is not ready. Let the canvas settle and try again."]]
+			[If, zrsTick == -5, [VarSet, zrsMsg, "Auto Fit: the full model could not be captured. Your placement is unchanged."]]
+			[If, zrsTick == -6, [VarSet, zrsMsg, "Auto Fit: the loaded reference could not be read. Reload the image and try again."]]
+			[If, zrsTick == -7, [VarSet, zrsMsg, "Auto Fit could not match the image. Try Subject Mask in Load Images."]]
+			[If, zrsTick == -11, [VarSet, zrsMsg, "Auto Fit could not confirm the alignment. Your placement is unchanged."]]
+			[If, zrsTick == -8, [VarSet, zrsMsg, "Auto Fit could not finish. Your placement is unchanged."]]
+			[If, zrsTick == -9, [VarSet, zrsMsg, "Auto Fit: placement changed during fitting. Let the canvas settle and try again."]]
+			[If, zrsTick == 0, [VarSet, zrsMsg, "Auto Fit is unavailable. Reload Jef.txt from the updated plugin folder."]]
+			[If, zrsFitRestoreError, [VarSet, zrsMsg, [StrMerge, zrsMsg, "\nJef could not restore the original Perspective setting."]]]
+			[RoutineCall, ZRSShowFitResult]
+		]
+		[RoutineCall, ZRSImageSliders]
+		[VarSet, zrsBusy, 0]
+	]
+]
+
+// Turns to zrsRx zrsRy for view zrsFitView and reads the view it reached
+// into zrsFitSlot. ZBrush builds the camera from a direction and a roll, and
+// TransformSet with roll 0 leaves Back, Right and Left upside down in 2023
+// (the DLL's RSViewRoll says why). So: one TransformSet with roll 0, the DLL
+// measures from ZBrush's matrix the roll that puts it on the view, and one
+// more TransformSet with that roll if it is needed. No TransformGet between
+// the two: TransformGet stores what it reports in TransformSet's history,
+// and the in-between camera is not one to keep.
+[RoutineDef, ZRSFitTurn,
+	[TransformSet, zrsFitX, zrsFitY, zrsFitZ, zrsFitSX, zrsFitSY, zrsFitSZ, zrsRx, zrsRy, 0]
+	[VarSet, zrsTurnRoll, [FileExecute, zrsDll, "RSViewRoll", [StrMerge, zrsFitView, " 0"]]]
+	[If, zrsTurnRoll >= 0,
+		[TransformSet, zrsFitX, zrsFitY, zrsFitZ, zrsFitSX, zrsFitSY, zrsFitSZ, zrsRx, zrsRy, zrsTurnRoll]
+	]
+	[IUpdate, 2]
+	[VarSet, zrsFitSlot, [FileExecute, zrsDll, "RSViewNow", "slot"]]
+	[FileExecute, zrsDll, "RSLog", [StrMerge, [StrMerge, "fit panel view ", zrsFitView, ": asked ", zrsRx, " ", zrsRy],
+		[StrMerge, ", roll answer ", zrsTurnRoll, ", Jef reads slot ", zrsFitSlot]]]
+]
+
+// A panel fit can target the other view. Return to the original pose after
+// the same fit used in Classic, including if the fit declines the photo.
+[RoutineDef, ZRSFitPanel,
+	[VarSet, zrsFitResult, 0]
+	[If, [IGet, Transform:Edit] == 0,
+		[FileExecute, zrsDll, "RSLog", [StrMerge, "fit panel view ", zrsFitView, ": Edit is off, skipped"]]
+		[FileExecute, zrsDll, "RSEditRequired", "", [IGetHotkey, "Transform:Edit"]]
+		,
+		[TransformGet, zrsFitX, zrsFitY, zrsFitZ, zrsFitSX, zrsFitSY, zrsFitSZ, zrsFitRX, zrsFitRY, zrsFitRZ]
+		[VarSet, zrsFitSlot, [FileExecute, zrsDll, "RSViewNow", "slot"]]
+		[FileExecute, zrsDll, "RSLog", [StrMerge, "fit panel view ", zrsFitView, ": at slot ", zrsFitSlot, ", rotation ", zrsFitRX, " ", zrsFitRY, " ", zrsFitRZ]]
+		[VarSet, zrsLogLabel, [StrMerge, "panel start, view ", zrsFitView, ", slot ", zrsFitSlot]]
+		[RoutineCall, ZRSLogCam]
+		[If, zrsFitSlot != zrsFitView,
+			[VarSet, zrsRx, 0]
+			[VarSet, zrsRy, 0]
+			[If, zrsFitView == 1, [VarSet, zrsRy, 180]]
+			// 2023 builds the direction by turning (0, 0, -1) about Y by ry:
+			// -90 looks along the Right view's axis (code 10498, third row
+			// 1 0 0, as in 10642), 90 along the Left view's (build 480's log).
+			[If, zrsFitView == 2, [VarSet, zrsRy, -90]]
+			[If, zrsFitView == 3, [VarSet, zrsRy, 90]]
+			[If, zrsFitView == 4, [VarSet, zrsRx, 90]]
+			[If, zrsFitView == 5, [VarSet, zrsRx, -90]]
+			[VarSet, zrsLogLabel, [StrMerge, "panel before turn, asking ", zrsRx, " ", zrsRy]]
+			[RoutineCall, ZRSLogCam]
+			[RoutineCall, ZRSFitTurn]
+			// Kept in case a version turns the other way for the side views.
+			[If, zrsFitView >= 2,
+				[If, zrsFitSlot != zrsFitView,
+					[VarSet, zrsRx, 0 - zrsRx]
+					[VarSet, zrsRy, 0 - zrsRy]
+					[FileExecute, zrsDll, "RSLog", [StrMerge, "fit panel view ", zrsFitView, ": not reached, retrying the other way"]]
+					[RoutineCall, ZRSFitTurn]
+				]
+			]
+			[VarSet, zrsLogLabel, [StrMerge, "panel after turn, slot ", zrsFitSlot]]
+			[RoutineCall, ZRSLogCam]
+		]
+		[If, zrsFitSlot != zrsFitView,
+			[FileExecute, zrsDll, "RSLog", [StrMerge, "fit panel view ", zrsFitView, ": could not reach the view, skipped"]]
+		]
+		[If, [FileExecute, zrsDll, "RSViewNow", "slot"] == zrsFitView,
+			[RoutineCall, ZRSShowCurrentView]
+			[IUpdate, 2]
+			[VarSet, zrsLogLabel, [StrMerge, "panel before fit, view ", zrsFitView]]
+			[RoutineCall, ZRSLogCam]
+			[RoutineCall, ZRSFitReference]
+			[VarSet, zrsLogLabel, [StrMerge, "panel after fit, result ", zrsFitResult]]
+			[RoutineCall, ZRSLogCam]
+			,
+			[If, zrsFittingAll == 0,
+				[VarSet, zrsMsg, "Auto Fit could not reach that reference view. Snap to it and try again."]
+				[RoutineCall, ZRSShowFitResult]
+			]
+		]
+		[VarSet, zrsLogLabel, [StrMerge, "panel restoring rot ", zrsFitRX, " ", zrsFitRY, " ", zrsFitRZ]]
+		[RoutineCall, ZRSLogCam]
+		[TransformSet, zrsFitX, zrsFitY, zrsFitZ, zrsFitSX, zrsFitSY, zrsFitSZ, zrsFitRX, zrsFitRY, zrsFitRZ]
+		[IUpdate, 2]
+		[VarSet, zrsLogLabel, "panel restored"]
+		[RoutineCall, ZRSLogCam]
+		[RoutineCall, ZRSShowCurrentView]
+		[VarSet, zrsLogLabel, "panel end, after ShowCurrentView"]
+		[RoutineCall, ZRSLogCam]
+	]
+]
+
+[IButton, "JEF:Auto Fit to Model",
+	"Fit the active Classic reference to the model.",
+	[RoutineCall, ZRSFitReference]
+	, 0, 0.5
+]
+
+// Swap Side moves the PureRef or Board panel to the other side.
+[IButton, "JEF:Swap Side",
+	"PureRef and Board: move the panel to the other side of the canvas.",
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "left -1"] [VarSet, zrsBusy, 0]]
+	, 0, 0.5
+]
+
+[IButton, "JEF:Clear Board",
+	"Board: take every image off the board.",
+	[If, [FileExecute, zrsDll, "RSBoard", "count"] > 0,
+		[If, [MessageOKCancel, "Take every image off the board? Ctrl+Z over the board puts them back.", "JEF: Clear Board"],
+			[FileExecute, zrsDll, "RSBoard", "clear"]
+		]
+	]
+	, 0, 0.5
+]
+// Widescreen (Shift+E by default): the board fills ZBrush's whole window, menus
+// too, or goes back to its strip. From another mode it goes to Board Mode,
+// minimised (Board Mode always opens minimised). A button, not a switch:
+// the bar in the board's window can't light it.
+[IButton, "JEF:Board Widescreen",
+	"Board: fill ZBrush's whole window with the board, or minimise it again (from another mode, open Board Mode minimised).",
+	[If, zrsBusy == 0,
+		[VarSet, zrsBusy, 1]
+		[If, [FileExecute, zrsDll, "RSIsOn", "board"] == 0,
+			[RoutineCall, ZRSPressBoard] [RoutineCall, ZRSAutoPersp]
+			,
+			[FileExecute, zrsDll, "RSBoard", "wide -1"]
+		]
+		[RoutineCall, ZRSLightSwitches]
+		[VarSet, zrsBusy, 0]
+	]
+	, 0, 0.5
+]
+
+// Auto Persp: a setting (lit while on), applied when the mode changes
+// (ZRSAutoPersp).
+[ISwitch, "JEF:Auto Persp", [FileExecute, zrsDll, "RSIsOn", "autopersp"],
+	"Each time the mode changes, put ZBrush's Persp back as you last had it in that mode: at first on in PureRef Mode and off in Classic Mode.",
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "autopersp -1"] [RoutineCall, ZRSAutoPersp] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "autopersp -1"] [RoutineCall, ZRSAutoPersp] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]]
+	, 0, 0.5
+]
+
+// A button, not a switch: Move + Scale Gizmo also ends by Esc or a click off the
+// image, which the plugin cannot see to unlight a switch.
+[IButton, "JEF:Move + Scale Gizmo",
+	"Move, scale and turn the image with the handles at its centre. Ctrl+Z undoes. Esc, Enter or a click off the image when done.",
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressAdjust] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
+	, 0, 0.5
+]
+
+[RoutineDef, ZRSFitAll,
+	[VarSet, zrsLogLabel, "fit all pressed"]
+	[RoutineCall, ZRSLogCam]
+	[VarSet, zrsFitCount, [FileExecute, zrsDll, "RSFitAll", "begin"]]
+	[FileExecute, zrsDll, "RSLog", [StrMerge, "fit all: ", zrsFitCount, " references, ", zrsBuild]]
+	[If, zrsFitCount > 0,
+		[VarSet, zrsFittingAll, 1]
+		[VarSet, zrsFitSuccess, 0]
+		[VarSet, zrsFitRestoreError, 0]
+		// Persp off once for the batch, and back as it was once at the end.
+		[RoutineCall, ZRSPerspState]
+		[VarSet, zrsFitAllPerspWas, zrsPerspNow]
+		[FileExecute, zrsDll, "RSLog", [StrMerge, "fit all: persp was ", zrsFitAllPerspWas, " (", zrsPersp, ")"]]
+		[If, zrsFitAllPerspWas == 1,
+			[VarSet, zrsPerspTarget, 0]
+			[VarSet, zrsPerspOperation, "set"]
+			[RoutineCall, ZRSSetPersp]
+			[FileExecute, zrsDll, "RSLog", [StrMerge, "fit all: persp off verified ", zrsPerspVerified]]
+		]
+		[VarSet, zrsLogLabel, "fit all after persp"]
+		[RoutineCall, ZRSLogCam]
+		[Loop, zrsFitCount,
+			[VarSet, zrsFitView, [FileExecute, zrsDll, "RSFitAll", "next"]]
+			[VarSet, zrsFitN, zrsFitIndex + 1]
+			[FileExecute, zrsDll, "RSLog", [StrMerge, "fit all: item ", zrsFitN, "/", zrsFitCount, " view ", zrsFitView]]
+			[If, zrsFitView < 0, [LoopExit]]
+			[FileExecute, zrsDll, "RSStatus", [StrMerge, "Fitting reference ", zrsFitIndex + 1, "/", zrsFitCount]]
+			[VarSet, zrsLogLabel, [StrMerge, "fit all item ", zrsFitN, " start, view ", zrsFitView]]
+			[RoutineCall, ZRSLogCam]
+			[RoutineCall, ZRSFitPanel]
+			[FileExecute, zrsDll, "RSLog", [StrMerge, "fit all: item ", zrsFitN, " view ", zrsFitView, " result ", zrsFitResult]]
+			[If, zrsFitResult == 1, [VarSet, zrsFitSuccess, zrsFitSuccess + 1]]
+		, zrsFitIndex]
+		[VarSet, zrsLogLabel, "fit all loop done"]
+		[RoutineCall, ZRSLogCam]
+		[If, zrsFitAllPerspWas >= 0,
+			[RoutineCall, ZRSPerspState]
+			[If, zrsPerspNow != zrsFitAllPerspWas,
+				[VarSet, zrsPerspTarget, zrsFitAllPerspWas]
+				[VarSet, zrsPerspOperation, "restore"]
+				[RoutineCall, ZRSSetPersp]
+				[If, zrsPerspVerified == 0, [VarSet, zrsFitRestoreError, 1]]
+			]
+		]
+		[VarSet, zrsFitSuccess, [FileExecute, zrsDll, "RSFitAll", [StrMerge, "finish ", zrsFitSuccess]]]
+		[VarSet, zrsLogLabel, [StrMerge, "fit all finished, ", zrsFitSuccess, " successful, restore error ", zrsFitRestoreError]]
+		[RoutineCall, ZRSLogCam]
+		[If, zrsFitSuccess >= 0,
+			[VarSet, zrsMsg, [StrMerge, "Auto Fit All: ", zrsFitSuccess, "/", zrsFitCount, " successful"]]
+			[If, zrsFitRestoreError, [VarSet, zrsMsg, [StrMerge, zrsMsg, "\nJef could not restore the original Perspective setting."]]]
+			[RoutineCall, ZRSShowFitResult]
+		]
+		[VarSet, zrsFittingAll, 0]
+	]
+]
+
+[IButton, "JEF:Load Images",
+	"Browse, preview, add, select or fit the references.",
+	[VarSet, zrsFitView, [FileExecute, zrsDll, "RSPanelFitView"]]
+	[If, zrsFitView >= 0,
+		[RoutineCall, ZRSFitPanel]
+		,
+		[If, [FileExecute, zrsDll, "RSPanelAddView"] >= 0,
+			[RoutineCall, ZRSAddCurrent]
+			,
+			[RoutineCall, ZRSCheckDll]
+			[VarSet, zrsArgs, ""]
+			[If, [IGet, Transform:Edit],
+				[TransformGet, zrsPx, zrsPy, zrsPz, zrsSx, zrsSy, zrsSz, zrsRx, zrsRy, zrsRz]
+				[VarSet, zrsArgs, [StrMerge, zrsSx, " ", zrsPx, " ", zrsPy, " ", zrsRx, " ", zrsRy, " ", zrsRz]]
+			]
+			[VarSet, zrsResult, [FileExecute, zrsDll, "RSReferences", zrsArgs, [IGetHotkey, "Transform:Edit"]]]
+			[If, zrsResult == 2, [RoutineCall, ZRSFitAll], [RoutineCall, ZRSAutoPair]]
+		]
+		[If, zrsResult >= 0, [RoutineCall, ZRSShowHide]]
+	]
+	, 0, 1
+]
+
+// Gamma, saturation, opacity and the placement debug sliders.
+[ISubPalette, "JEF:Image Adjust", 1]
+
+// Hidden legacy path so startup can transfer a native ZBrush hotkey.
+[IButton, "JEF:Image Adjust:Move + Scale Gizmo",
+	"Move, scale and turn the image with the handles at its centre. Ctrl+Z undoes. Esc, Enter or a click off the image when done.",
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressAdjust] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
+	, 0, 1
+]
+[IHide, "JEF:Image Adjust:Move + Scale Gizmo"]
+
+[ISlider, "JEF:Image Adjust:Gamma", [FileExecute, zrsDll, "RSDisplay", "gamma"] / 100, 0.01, 0.2, 3,
+	"Gamma of the reference image: above 1 brightens its midtones, below 1 darkens them.",
+	[RoutineCall, ZRSLevels]
+	, 0, 1
+]
+
+[ISlider, "JEF:Image Adjust:Saturation", [FileExecute, zrsDll, "RSDisplay", "sat"], 1, 0, 200,
+	"Saturation of the reference image, in percent: 0 is greyscale, 100 as loaded.",
+	[RoutineCall, ZRSLevels]
+	, 0, 1
+]
+
+[ISlider, "JEF:Image Adjust:Model Opacity", [FileExecute, zrsDll, "RSDisplay", "modelop"] / 100, 0.01, 0, 1,
+	"Classic: how solid the model is over the reference, as in Image Plane. 1 is solid, lower lets the reference show through the model.",
+	[RoutineCall, ZRSLevels]
+	, 0, 1
+]
+
+// The showing image's size, place and turn, in their own sub-palette of
+// Image (build 233).
+[ISubPalette, "JEF:Image Adjust:Placement Debug", 1]
+
+[ISlider, "JEF:Image Adjust:Placement Debug:Height", [FileExecute, zrsDll, "RSImage", "height"], 0.001, 1, 1000,
+	"The showing image's height, in percent of the image fitted to the document. Click and type a value.",
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSImage", [StrMerge, "height ", [IGet, "JEF:Image Adjust:Placement Debug:Height"]]] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
+	, 0, 0.5
+]
+
+[ISlider, "JEF:Image Adjust:Placement Debug:Width", [FileExecute, zrsDll, "RSImage", "width"], 0.001, 1, 1000,
+	"The showing image's width, in percent of the image fitted to the document. Click and type a value.",
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSImage", [StrMerge, "width ", [IGet, "JEF:Image Adjust:Placement Debug:Width"]]] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
+	, 0, 0.5
+]
+
+[ISlider, "JEF:Image Adjust:Placement Debug:X", [FileExecute, zrsDll, "RSImage", "x"], 0.01, -2000, 2000,
+	"The showing image's centre, across: document pixels right of where it is fitted. Click and type a value.",
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSImage", [StrMerge, "x ", [IGet, "JEF:Image Adjust:Placement Debug:X"]]] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
+	, 0, 0.5
+]
+
+[ISlider, "JEF:Image Adjust:Placement Debug:Y", [FileExecute, zrsDll, "RSImage", "y"], 0.01, -2000, 2000,
+	"The showing image's centre, down: document pixels below where it is fitted. Click and type a value.",
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSImage", [StrMerge, "y ", [IGet, "JEF:Image Adjust:Placement Debug:Y"]]] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
+	, 0, 0.5
+]
+
+[ISlider, "JEF:Image Adjust:Placement Debug:Turn", [FileExecute, zrsDll, "RSImage", "turn"], 0.001, -180, 180,
+	"The showing image's turn about its centre, in degrees clockwise. Click and type a value.",
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSImage", [StrMerge, "turn ", [IGet, "JEF:Image Adjust:Placement Debug:Turn"]]] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
+	, 0, 1
+]
+
+// PureRef Mode's settings. Use the arrows in the panel to browse the views.
+// Named PureRef, not PureRef Mode: JEF:PureRef Mode is the mode's switch, and
+// ZBrush's item paths are unique.
+[ISubPalette, "JEF:PureRef", 1]
+
+[ISwitch, "JEF:PureRef:Multiview", [FileExecute, zrsDll, "RSIsOn", "multi"],
+	"PureRef: lit, the panel shows two views, one above the other. Use the panel arrows to browse. When off, the panel shows the snapped view.",
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "multi -1"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "multi -1"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]]
+	, 0, 1
+]
+
+[ISlider, "JEF:PureRef:Zoom Out Scale PureRef", [FileExecute, zrsDll, "RSDisplay", "zoomout"] / 100, 0.05, 1, 10,
+	"PureRef: the reference images in the panel are shown this many times smaller than the canvas shows the model (1 is the same size, 2 half).",
+	[VarSet, zrsTick, [IGet, "JEF:PureRef:Zoom Out Scale PureRef"] * 100 + 0.5]
+	[FileExecute, zrsDll, "RSDisplay", [StrMerge, "zoomout ", zrsTick]]
+	, 0, 1
+]
+
+// A step of the slider each way (1.25 times, to its 0.05s, within 1 to 10),
+// the slider then showing it; also the minus and plus beside the Multiview
+// button on PureRef's panel (the DLL presses these).
+[IButton, "JEF:PureRef:Smaller", "PureRef: the reference images in the panel smaller a step (Zoom Out Scale PureRef up; also the minus on the panel).",
+	[VarSet, zrsTick, INT([IGet, "JEF:PureRef:Zoom Out Scale PureRef"] * 1.25 * 20 + 0.5) / 20]
+	[If, zrsTick > 10, [VarSet, zrsTick, 10]]
+	[ISet, "JEF:PureRef:Zoom Out Scale PureRef", zrsTick]
+	[FileExecute, zrsDll, "RSDisplay", [StrMerge, "zoomout ", zrsTick * 100 + 0.5]]
+	, 0, 0.5
+]
+[IButton, "JEF:PureRef:Larger", "PureRef: the reference images in the panel larger a step (Zoom Out Scale PureRef down; also the plus on the panel).",
+	[VarSet, zrsTick, INT([IGet, "JEF:PureRef:Zoom Out Scale PureRef"] / 1.25 * 20 + 0.5) / 20]
+	[If, zrsTick < 1, [VarSet, zrsTick, 1]]
+	[ISet, "JEF:PureRef:Zoom Out Scale PureRef", zrsTick]
+	[FileExecute, zrsDll, "RSDisplay", [StrMerge, "zoomout ", zrsTick * 100 + 0.5]]
+	, 0, 0.5
+]
+
+[ISwitch, "JEF:PureRef:3D Auto Track", [FileExecute, zrsDll, "RSIsOn", "auto3d"],
+	"Multiview: lit, the other view goes to the surface you are looking at (found from the views' silhouettes) when zoomed in closer than the part's depth; off, it shows the whole part at that height.",
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "auto3d -1"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "auto3d -1"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]]
+	, 0, 1
+]
+
+[ISwitch, "JEF:PureRef:Symmetry", [FileExecute, zrsDll, "RSIsOn", "symmetry"],
+	"Multiview: lit, the views centre left to right on the middle of the model (a line along its X axis through the point you look at, from where it enters to where it leaves the model), not on the point itself.",
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "symmetry -1"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
+	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [FileExecute, zrsDll, "RSDisplay", "symmetry -1"] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]]
+	, 0, 1
+]
+
+// About + Hotkeys: the DLL shows the running build and a table of Jef's
+// hotkeys; click one, press the new keys, then Enter sets it (Esc cancels).
+// The DLL keeps them in hotkeys.txt; the script applies them here and at
+// every start (below).
+[RoutineDef, ZRSApplyHotkeys,
+	[ISetHotkey, "JEF:Overlay", [FileExecute, zrsDll, "RSHotkeys", "get 0"]]
+	[ISetHotkey, "JEF:Overlay Off", [FileExecute, zrsDll, "RSHotkeys", "get 1"]]
+	[ISetHotkey, "JEF:Classic Mode", [FileExecute, zrsDll, "RSHotkeys", "get 2"]]
+	[ISetHotkey, "JEF:PureRef Mode", [FileExecute, zrsDll, "RSHotkeys", "get 3"]]
+	[ISetHotkey, "JEF:Swap Side", [FileExecute, zrsDll, "RSHotkeys", "get 4"]]
+	[ISetHotkey, "JEF:Move + Scale Gizmo", [FileExecute, zrsDll, "RSHotkeys", "get 5"]]
+	[ISetHotkey, "JEF:Auto Fit to Model", [FileExecute, zrsDll, "RSHotkeys", "get 6"]]
+	[ISetHotkey, "JEF:PureRef:Multiview", [FileExecute, zrsDll, "RSHotkeys", "get 7"]]
+	[ISetHotkey, "JEF:Switch Mode", [FileExecute, zrsDll, "RSHotkeys", "get 9"]]
+	[ISetHotkey, "JEF:Board Widescreen", [FileExecute, zrsDll, "RSHotkeys", "get 10"]]
+]
+
+// Guide: the steps from loading references to PureRef Mode. Shows in every
+// state, like About + Hotkeys (ZRSShowHide never hides it).
+[IButton, "JEF:Guide",
+	"How to set up your references, step by step.",
+	[FileExecute, zrsDll, "RSGuide", "", [IGetHotkey, "Transform:Edit"]]
+	, 0, 1
+]
+
+[IButton, "JEF:About + Hotkeys",
+	"Show which build is running, and see or change Jef's hotkeys.",
+	[VarSet, zrsArgs, [StrMerge, "show ", zrsDllBuild]]
+	// The DLL also remembers keys when opening a project clears ZBrush's
+	// interface shortcuts. Show the same bindings the keyboard hook uses.
+	[Loop, 11,
+		[VarSet, zrsTick, [FileExecute, zrsDll, "RSHotkeys", [StrMerge, "effective ", zrsHotkeyRow]]]
+		[VarSet, zrsArgs, [StrMerge, zrsArgs, " ", zrsTick]]
+	, zrsHotkeyRow]
+	[FileExecute, zrsDll, "RSLog", [StrMerge, "about + hotkeys sent: ", zrsArgs]]
+	// 1 + the number of hotkeys changed; 0 means the DLL did not load.
+	[VarSet, zrsTick, [FileExecute, zrsDll, "RSHotkeys", zrsArgs]]
+	[If, zrsTick < 1,
+		[Note, [StrMerge, "Jef ", zrsBuild, "\nThe helper DLL did not load (needs build ", zrsDllBuild, ")\n", [FileNameResolvePath, zrsDll]]]
+		,
+		[FileExecute, zrsDll, "RSLog", [StrMerge, "about + hotkeys: ", zrsTick - 1, " changed"]]
+		[If, zrsTick > 1, [RoutineCall, ZRSApplyHotkeys]]
+	]
+	, 0, 1
+]
+
+[IButton, "JEF:Reset",
+	"Snap to Front and reset Gamma, Saturation, Model Opacity, PureRef panel width and zoom, and every image's size, position and rotation.",
+	// Asks first: it undoes every image's Move + Scale Gizmo work.
+	[If, [MessageOKCancel, "Snap to Front and reset Gamma, Saturation, Model Opacity, PureRef panel width and zoom, and every image's size, position and rotation? This cannot be undone.", "JEF: Reset"],
+		[VarSet, zrsTick, [FileExecute, zrsDll, "RSAdjust", "3"]]
+		[ISet, "JEF:Image Adjust:Gamma", 1]
+		[ISet, "JEF:Image Adjust:Saturation", 100]
+		[ISet, "JEF:Image Adjust:Model Opacity", 0.75]
+		// The panel's zoom to its default, 2 (the DLL's gCellZoomOut, 200).
+		[ISet, "JEF:PureRef:Zoom Out Scale PureRef", 2]
+		[FileExecute, zrsDll, "RSDisplay", "zoomout 200"]
+		[RoutineCall, ZRSLevels]
+		[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
+		[If, [IGet, Transform:Edit] == 0,
+			[FileExecute, zrsDll, "RSEditRequired", "", [IGetHotkey, "Transform:Edit"]]
+			,
+			[TransformGet, zrsPx, zrsPy, zrsPz, zrsSx, zrsSy, zrsSz, zrsRx, zrsRy, zrsRz]
+			[VarSet, zrsKsx, zrsSx]
+			[If, [FileExecute, zrsDll, "RSViewUsed", "0"],
+				[VarSet, zrsKsx, [FileExecute, zrsDll, "RSViewGet", "0 0"]]
+				[VarSet, zrsPx, [FileExecute, zrsDll, "RSViewGet", "0 1"]]
+				[VarSet, zrsPy, [FileExecute, zrsDll, "RSViewGet", "0 2"]]
+			]
+			[If, zrsSx > 0,
+				[TransformSet, zrsPx, zrsPy, zrsPz, zrsKsx, zrsSy * zrsKsx / zrsSx, zrsSz * zrsKsx / zrsSx, 0, 0, 0]
+			]
+		]
+	]
+	, 0, 0.5
+]
+
+// Loads the DLL now, so it watches ZBrush open and save projects (and opens
+// the Jef project that belongs to each) from the start.
+[FileExecute, zrsDll, "RSProject", "has"]
+[FileExecute, zrsDll, "RSLog", [StrMerge, "plugin script run, ", zrsBuild]]
+
+[VarSet, zrsStarted, 1]
+// A press that stopped part-way (a ZScript error) leaves zrsBusy set; the
+// script runs again whenever ZBrush loads it, which clears it.
+[VarSet, zrsBusy, 0]
+
+// ZBrush 2021 and later show a switch given a width disabled (greyed, as
+// in build 109) until it is enabled.
+[IEnable, "JEF:Overlay"]
+[IEnable, "JEF:Overlay Off"]
+[IEnable, "JEF:Classic Mode"]
+[IEnable, "JEF:PureRef Mode"]
+[IEnable, "JEF:Board Mode"]
+[IEnable, "JEF:Switch Mode"]
+[IEnable, "JEF:Swap Side"]
+[IEnable, "JEF:Clear Board"]
+[IEnable, "JEF:Board Widescreen"]
+[IEnable, "JEF:Auto Persp"]
+[IEnable, "JEF:Move + Scale Gizmo"]
+[IEnable, "JEF:PureRef:Multiview"]
+[IEnable, "JEF:PureRef:3D Auto Track"]
+[IEnable, "JEF:PureRef:Symmetry"]
+
+
+
+
+
+
+
+
+
+
+
+
+
+// Only what can be used now shows (the script runs again for every press).
+[RoutineCall, ZRSShowHide]
+
+// The JEF menu in its alphabetical place on the menu bar now, rather than at
+// the end until the bar is next laid out (once a session).
+[FileExecute, zrsDll, "RSMenuBar"]
+
+// Hotkeys, as ZBrush codes them: the key's lower-case character plus 256
+// for Shift, 512 for Ctrl and 1024 for Alt (so Ctrl+Alt is 1536), 0 for
+// none. One set in About + Hotkeys (hotkeys.txt; RSHotkeys "saved i" is -1
+// when there is none) is always applied. Otherwise Jef's default is set only
+// while the item has no hotkey or still uses a former Jef default. In
+// order: Ctrl+Alt+O Overlay, Ctrl+Alt+Shift+O Overlay Off, Ctrl+Alt+C
+// Classic, Ctrl+Alt+P PureRef, Ctrl+Alt+W Swap Side, Ctrl+Alt+A Move + Scale
+// Gizmo, Ctrl+Alt+F Auto Fit to Model, Ctrl+Alt+M Multiview, Ctrl+Alt+L Add
+// to Current View, Shift+W Switch Mode, Shift+E Board Widescreen.
+// Build 284 gave Switch Mode F. Return that key to Transform:Fit.
+[VarSet, zrsTick, [FileExecute, zrsDll, "RSHotkeys", "saved 0"]]
+[If, zrsTick >= 0, [ISetHotkey, "JEF:Overlay", zrsTick], [If, [IGetHotkey, "JEF:Overlay"] == 0, [ISetHotkey, "JEF:Overlay", 1647]]]
+[VarSet, zrsTick, [FileExecute, zrsDll, "RSHotkeys", "saved 1"]]
+[If, zrsTick >= 0, [ISetHotkey, "JEF:Overlay Off", zrsTick], [If, [IGetHotkey, "JEF:Overlay Off"] == 0, [ISetHotkey, "JEF:Overlay Off", 1903]]]
+[VarSet, zrsTick, [FileExecute, zrsDll, "RSHotkeys", "saved 2"]]
+[If, zrsTick >= 0, [ISetHotkey, "JEF:Classic Mode", zrsTick], [If, [IGetHotkey, "JEF:Classic Mode"] == 0, [ISetHotkey, "JEF:Classic Mode", 1635]]]
+[VarSet, zrsTick, [FileExecute, zrsDll, "RSHotkeys", "saved 3"]]
+[If, zrsTick >= 0, [ISetHotkey, "JEF:PureRef Mode", zrsTick], [If, [IGetHotkey, "JEF:PureRef Mode"] == 0, [ISetHotkey, "JEF:PureRef Mode", 1648]]]
+[VarSet, zrsTick, [FileExecute, zrsDll, "RSHotkeys", "saved 4"]]
+[If, zrsTick >= 0, [ISetHotkey, "JEF:Swap Side", zrsTick], [If, [IGetHotkey, "JEF:Swap Side"] == 0, [ISetHotkey, "JEF:Swap Side", 1655]]]
+[VarSet, zrsTick, [FileExecute, zrsDll, "RSHotkeys", "saved 5"]]
+[VarSet, zrsResult, [IGetHotkey, "JEF:Image Adjust:Move + Scale Gizmo"]]
+[If, zrsResult > 0, [ISetHotkey, "JEF:Image Adjust:Move + Scale Gizmo", 0]]
+[If, zrsTick < 0,
+	[If, [IGetHotkey, "JEF:Move + Scale Gizmo"] == 0,
+		[If, zrsResult > 0, [VarSet, zrsTick, zrsResult], [VarSet, zrsTick, 1633]]
+	]
+]
+[If, zrsTick >= 0, [ISetHotkey, "JEF:Move + Scale Gizmo", zrsTick]]
+[VarSet, zrsTick, [FileExecute, zrsDll, "RSHotkeys", "saved 6"]]
+[If, zrsTick >= 0, [ISetHotkey, "JEF:Auto Fit to Model", zrsTick], [If, [IGetHotkey, "JEF:Auto Fit to Model"] == 0, [ISetHotkey, "JEF:Auto Fit to Model", 1638]]]
+[VarSet, zrsTick, [FileExecute, zrsDll, "RSHotkeys", "saved 7"]]
+[If, zrsTick >= 0, [ISetHotkey, "JEF:PureRef:Multiview", zrsTick], [If, [IGetHotkey, "JEF:PureRef:Multiview"] == 0, [ISetHotkey, "JEF:PureRef:Multiview", 1645]]]
+[VarSet, zrsTick, [FileExecute, zrsDll, "RSHotkeys", "saved 9"]]
+[If, zrsTick < 0, [If, [IGetHotkey, "JEF:Switch Mode"] == 102,
+	[ISetHotkey, "JEF:Switch Mode", 0]
+	[If, [IExists, "Transform:Fit"], [If, [IGetHotkey, "Transform:Fit"] == 0, [ISetHotkey, "Transform:Fit", 102]]]
+]]
+// Replace old defaults still on the ZBrush controls. An explicit saved
+// binding, including None, takes precedence over the built-in default.
+[If, zrsTick < 0,
+	[VarSet, zrsTick, [IGetHotkey, "JEF:Switch Mode"]]
+	[If, zrsTick == 107, [VarSet, zrsTick, 0]]
+	[If, zrsTick == 91, [VarSet, zrsTick, 0]]
+	[If, zrsTick == 219, [VarSet, zrsTick, 0]]
+	[If, zrsTick == 186, [VarSet, zrsTick, 0]] // former semicolon default
+	[If, zrsTick == 0, [VarSet, zrsTick, [FileExecute, zrsDll, "RSHotkeys", "default 9"]]]
+]
+[If, zrsTick >= 0, [If, [IGetHotkey, "JEF:Switch Mode"] != zrsTick, [ISetHotkey, "JEF:Switch Mode", zrsTick]]]
+[VarSet, zrsTick, [FileExecute, zrsDll, "RSHotkeys", "saved 10"]]
+[If, zrsTick < 0,
+	[VarSet, zrsTick, [IGetHotkey, "JEF:Board Widescreen"]]
+	[If, zrsTick == 106, [VarSet, zrsTick, 0]]
+	[If, zrsTick == 93, [VarSet, zrsTick, 0]]
+	[If, zrsTick == 221, [VarSet, zrsTick, 0]]
+	// Former apostrophe default on UK and US keyboards.
+	[If, zrsTick == 192, [VarSet, zrsTick, 0]]
+	[If, zrsTick == 222, [VarSet, zrsTick, 0]]
+	[If, zrsTick == 0, [VarSet, zrsTick, [FileExecute, zrsDll, "RSHotkeys", "default 10"]]]
+]
+[If, zrsTick >= 0, [If, [IGetHotkey, "JEF:Board Widescreen"] != zrsTick, [ISetHotkey, "JEF:Board Widescreen", zrsTick]]]
