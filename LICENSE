@@ -95,10 +95,12 @@ agree, do not install or use the Software.
    indirect, incidental, special or consequential damages, or for loss of
    data, work, profits or business, arising from the use of or inability
    to use the Software, even if advised of the possibility of such damages.
-   The Author's total liability under this agreement is limited to the
-   amount you paid for the Software (nothing, under a test licence). Nothing in this agreement limits
-   liability for death or personal injury caused by negligence, for fraud,
-   or any other liability that cannot be limited by law.
+   Under a purchased licence, the Author's total liability under this
+   agreement is limited to the amount you paid for the Software. Under a
+   test licence, it is limited as far as the law allows. Nothing in this
+   agreement limits liability for death or personal injury caused by
+   negligence, for fraud, or any other liability that cannot be limited by
+   law.
 
 9. Public repository
 
@@ -109,9 +111,10 @@ agree, do not install or use the Software.
    under section 1 lets you install or use the Software, and it grants only
    the rights that section states.
 
-   Versions of Jef published before 12 December 2026 under the Apache
-   License 2.0 remain under that licence. This agreement covers later
-   versions.
+   Versions of Jef (and of JRef, its earlier name) up to and including
+   version 1.5.2, where they were distributed under the Apache License
+   2.0, remain under that licence. This agreement covers version 1.5.3 and
+   later versions.
 
 10. Third parties
 

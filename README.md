@@ -21,7 +21,7 @@ sculpting as normal, and ZBrush's menus, gizmo and cursor stay on top.
 
 ## Install or update
 
-> **Jef is in private testing.** Only people Samuel Frisby has invited to
+> **Jef is in invitation-only testing.** Only people Samuel Frisby has invited to
 > test it may install and use it (see [LICENSE](LICENSE), section 1(b)). It
 > will be sold later. To ask about testing, email Frissj@icloud.com.
 
