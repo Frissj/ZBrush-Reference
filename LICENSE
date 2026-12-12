@@ -8,17 +8,35 @@ Samuel Frisby ("the Author") and is licensed, not sold. By installing,
 copying or using the Software you agree to this agreement. If you do not
 agree, do not install or use the Software.
 
-1. Licence
+1. Licences
 
-   On purchase, the Author grants you a perpetual, non-exclusive,
-   non-transferable licence for one person (the purchaser) to install and
-   use the Software on computers they own or control, for personal or
-   commercial work. The licence continues unless it ends under section 5.
+   (a) Purchased licence. On purchase, the Author grants you a perpetual,
+       non-exclusive, non-transferable licence for one person (the
+       purchaser) to install and use the Software on computers they own or
+       control, for personal or commercial work. The licence continues
+       unless it ends under section 5.
 
-   You may make the copies needed to install and use the Software as this
-   agreement allows, and reasonable backup copies for your own use.
+   (b) Test licence. Before and while the Software is sold, the Author may
+       personally invite people to test it. If the Author has invited you
+       (by email, message or in person), you have a free, non-exclusive,
+       non-transferable licence to install and use the Software on
+       computers you own or control, to test it and to use it in your own
+       work while you do. A test licence is personal to you: an invitation
+       to someone else does not cover you, and being able to download the
+       Software does not mean you are invited. The test licence ends when
+       the Author tells you it has ended, by message or by a notice in the
+       Software's README or release page. When it ends, section 5's
+       obligations on ending apply, and you need a purchased licence to
+       keep using the Software. Test versions may be unfinished and may
+       change or stop working.
+
+   You may make the copies needed to install and use the Software as your
+   licence allows, and reasonable backup copies for your own use.
 
    Artwork, models and images you make while using the Software are yours.
+
+   Feedback, bug reports and suggestions you send the Author may be used to
+   improve the Software, without payment or obligation to you.
 
 2. Restrictions
 
@@ -32,7 +50,9 @@ agree, do not install or use the Software.
        applicable law expressly allows this despite this restriction;
    (c) remove or change any copyright notice, licence text or other notice
        in the Software; or
-   (d) use the Software to build a competing product.
+   (d) use the Software, or any of its source code, to develop a competing
+       product. This does not stop you from independently developing your
+       own software.
 
 3. Ownership
 
@@ -47,10 +67,11 @@ agree, do not install or use the Software.
 
 5. Termination
 
-   The Author may end this licence by written notice if you materially
+   The Author may end your licence by written notice if you materially
    breach this agreement and, where the breach can be put right, you do not
-   put it right within 14 days of being asked to. When the licence ends you
-   must stop using the Software and delete every copy you have. Sections 2,
+   put it right within 14 days of being asked to. A test licence also ends
+   as section 1(b) says. When a licence ends you must stop using the
+   Software and delete every copy you have. Sections 2,
    3, 7, 8 and 11 continue to apply after it ends.
 
 6. Your statutory rights
@@ -75,7 +96,7 @@ agree, do not install or use the Software.
    data, work, profits or business, arising from the use of or inability
    to use the Software, even if advised of the possibility of such damages.
    The Author's total liability under this agreement is limited to the
-   amount you paid for the Software. Nothing in this agreement limits
+   amount you paid for the Software (nothing, under a test licence). Nothing in this agreement limits
    liability for death or personal injury caused by negligence, for fraud,
    or any other liability that cannot be limited by law.
 
@@ -83,10 +104,14 @@ agree, do not install or use the Software.
 
    The Software's source may be published in a public repository on
    GitHub. GitHub's terms of service let users view that repository and
-   fork it on GitHub. That is the only permission this gives. It is not a
-   licence to install, use, copy, modify or distribute the Software
-   outside GitHub; for that you need a purchased licence under this
-   agreement.
+   fork it on GitHub. Except as GitHub's terms of service or applicable law
+   permit, publishing the Software there grants no rights. Only a licence
+   under section 1 lets you install or use the Software, and it grants only
+   the rights that section states.
+
+   Versions of Jef published before 12 December 2026 under the Apache
+   License 2.0 remain under that licence. This agreement covers later
+   versions.
 
 10. Third parties
 

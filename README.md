@@ -21,6 +21,10 @@ sculpting as normal, and ZBrush's menus, gizmo and cursor stay on top.
 
 ## Install or update
 
+> **Jef is in private testing.** Only people Samuel Frisby has invited to
+> test it may install and use it (see [LICENSE](LICENSE), section 1(b)). It
+> will be sold later. To ask about testing, email Frissj@icloud.com.
+
 1. Download the `Jef-*.zip` file from the
    [release page](https://github.com/Frissj/ZBrush-Reference/releases/latest)
    and extract it.
@@ -326,6 +330,7 @@ newer build here.
 
 Copyright (c) 2026 Samuel Frisby. All rights reserved.
 
-Jef is commercial software. Each purchase licenses one person to use it; it may
-not be copied, shared, resold or modified. See [LICENSE](LICENSE) for the full
-terms.
+Jef is commercial software. While it is in testing, people Samuel Frisby has
+invited may use it free until he ends the testing. After that, each purchase
+licenses one person to use it. It may not be copied, shared, resold or
+modified. See [LICENSE](LICENSE) for the full terms.
