@@ -22,9 +22,9 @@
 [IConfig, 2022]
 [IShowActions, 0]
 
-[VarDef, zrsBuild, "build 487"]
+[VarDef, zrsBuild, "build 495"]
 [VarDef, zrsDll, "Jef_Data\Jef64.dll"]
-[VarDef, zrsDllBuild, 487]
+[VarDef, zrsDllBuild, 495]
 [VarDef, zrsHotkeyRow, 0]
 [VarDef, zrsAny, 0]
 [VarDef, zrsPerspKey, 0]
@@ -209,7 +209,16 @@
 	[VarSet, zrsView, [FileExecute, zrsDll, "RSPanelAddView"]]
 	[If, zrsView < 0, [VarSet, zrsView, [FileExecute, zrsDll, "RSViewNow", "slot"]]]
 	[If, [IGet, Transform:Edit] == 0,
-		[FileExecute, zrsDll, "RSEditRequired", "", [IGetHotkey, "Transform:Edit"]]
+		// No model in Edit: a named view's add loads on the stand-in camera
+		// (the images follow the first model's camera); with the overlay off,
+		// Edit is still needed.
+		[VarSet, zrsTick, -1]
+		[If, zrsView >= 0, [VarSet, zrsTick, [FileExecute, zrsDll, "RSViewPrepNoModel", zrsView]]]
+		[If, zrsTick == 1,
+			[VarSet, zrsResult, [FileExecute, zrsDll, "RSViewImage", "pick"]]
+			,
+			[FileExecute, zrsDll, "RSEditRequired", "", [IGetHotkey, "Transform:Edit"]]
+		]
 		,
 		[If, zrsView < 0,
 			[FileExecute, zrsDll, "RSStatus", "~Jef: snap the camera to a view first (Front, Back, Right, Left, Top or Bottom)."]
@@ -435,7 +444,20 @@
 	[RoutineCall, ZRSCheckDll]
 	[FileExecute, zrsDll, "RSOverlayStop"]
 	[If, [IGet, Transform:Edit] == 0,
-		[FileExecute, zrsDll, "RSOverlayWait", "notice", [IGetHotkey, "Transform:Edit"]]
+		// No model in Edit, so no camera: start on a stand-in camera so images
+		// can be loaded first. The canvas layer is left alone (it may hold
+		// what was drawn out of Edit), and nothing is anchored: the first
+		// model in Edit lends its camera, and the images keep their place.
+		[RoutineCall, ZRSRestoreBackground]
+		[RoutineCall, ZRSLevels]
+		[VarSet, zrsArgs, [StrMerge, [IGet, Document:Width], " ", [IGet, Document:Height]]]
+		[VarSet, zrsResult, [FileExecute, zrsDll, "RSOverlayStartNoModel", zrsArgs]]
+		[FileExecute, zrsDll, "RSLog", [StrMerge, "overlay: no model in Edit, start result ", zrsResult, " (", zrsArgs, ")"]]
+		[If, zrsResult > 0,
+			[FileExecute, zrsDll, "RSStatus", "~Jef: overlay on. Load Images works now; the images follow the camera once a model is in Edit."]
+			,
+			[FileExecute, zrsDll, "RSStatus", [StrMerge, "~Jef: the overlay could not start (", zrsResult, "): this ZBrush is not one Jef can read. Please send nav_log.txt."]]
+		]
 		,
 		[RoutineCall, ZRSRestoreBackground]
 		[TransformGet, zrsKx, zrsKy, zrsKz, zrsKsx, zrsKsy, zrsKsz, zrsKrx, zrsKry, zrsKrz]
@@ -638,7 +660,7 @@
 ]
 
 [ISwitch, "JEF:Overlay Off", [FileExecute, zrsDll, "RSIsOn", "overlayoff"],
-	"Turn off Overlay or cancel waiting for Edit.",
+	"Turn off Overlay.",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressOverlayOff] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]],
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressOverlayOff] [RoutineCall, ZRSLightSwitches] [VarSet, zrsBusy, 0]]
 	, 0, 0.5

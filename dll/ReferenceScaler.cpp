@@ -345,7 +345,7 @@ ZFUNC RSAnchorGet(char* text, double, char*, int, char*, int, char**)
 
 // The DLL's build number, so the script can tell when ZBrush still has an
 // older DLL loaded (the overlay keeps it loaded until ZBrush closes).
-static const int kDllBuild = 487;
+static const int kDllBuild = 495;
 
 ZFUNC RSVersion(char*, double, char*, int, char*, int, char**)
 {
@@ -1330,6 +1330,10 @@ static void LoadDisplay();
 // The initial camera lookup and later settled rotations both update this.
 static bool gCameraSnapped = false;
 static int gCameraView = -1;  // the last settled snap, including views without a reference
+// PureRef with Multiview off: the view its side arrows picked (-1 the empty
+// add slot), shown until the camera next snaps to a view or the mode or
+// Multiview changes; -2 none, the panel follows the camera.
+static int gSinglePick = -2;
 // Auto Persp: the script turns ZBrush's Persp on with PureRef Mode and off
 // with Classic when this is on (only then: Persp set by hand stays).
 static int gAutoPersp = 0;
@@ -1577,12 +1581,14 @@ static int ReferenceCount(int slot);
 
 // The arrows either side of each of Multiview's two images (cell 0 upper,
 // 1 lower; side 0 left, 1 right), at the image's middle height, inside the
-// panel's edge.
+// panel's edge. With Multiview off, cell 0's arrows sit at the middle of
+// the panel's one image.
 static const int kArrowW = 26, kArrowH = 44, kArrowInset = 8;
+static int ArrowCells() { return gMulti ? 2 : 1; }
 static void ArrowRect(int px, int py, int pw, int ph, int cell, int side, int& x0, int& y0, int& x1, int& y1)
 {
 	const int hh = ph / 2;
-	const int cy = cell == 0 ? py + hh / 2 : py + hh + (ph - hh) / 2;
+	const int cy = !gMulti ? py + ph / 2 : cell == 0 ? py + hh / 2 : py + hh + (ph - hh) / 2;
 	x0 = side == 0 ? px + kArrowInset : px + pw - kArrowInset - kArrowW;
 	x1 = x0 + kArrowW;
 	y0 = cy - kArrowH / 2;
@@ -2810,8 +2816,9 @@ static void MultiButtonOps(std::vector<DrawOp>& ops, int px, int py, int pw, int
 			button(header.trash, TrashImage());
 		} else {
 			AddButtonRect(place.rect, x0, y0, x1, y1);
-			button({x0, y0, x1, y1}, AddButtonImage(place.namedBlank ? place.slot : -1, place.namedBlank || gCameraSnapped));
-			if (!place.namedBlank && !gCameraSnapped) {
+			// With no model in Edit it opens Load Images (no snap needed).
+			button({x0, y0, x1, y1}, AddButtonImage(place.namedBlank ? place.slot : -1, place.namedBlank || gCameraSnapped || !gCamOk));
+			if (!place.namedBlank && !gCameraSnapped && gCamOk) {
 				ReasonRect(place.rect, x0, y0, x1, y1);
 				button({x0, y0, x1, y1}, ReasonImage());
 			}
@@ -2821,9 +2828,9 @@ static void MultiButtonOps(std::vector<DrawOp>& ops, int px, int py, int pw, int
 			for (int side = 0; side < 2; ++side)
 				button(arrows[side], ArrowImage(side, ReferenceCount(place.slot) > 0, true));
 	}
-	if (hover && gMulti) {
+	if (hover) {
 		const bool arrowsOn = AnyViewHasImage();
-		for (int cell = 0; cell < 2; ++cell)
+		for (int cell = 0; cell < ArrowCells(); ++cell)
 			for (int side = 0; side < 2; ++side) {
 				ArrowRect(px, py, pw, ph, cell, side, x0, y0, x1, y1);
 				button({x0, y0, x1, y1}, ArrowImage(side, arrowsOn));
@@ -2859,12 +2866,11 @@ static PanelButtonSet PanelButtons(int px, int py, int pw, int ph)
 	const auto edge = PanelEdge(px, py, pw, ph);
 	add({gPanelLeft ? edge.right - 4 : edge.left, edge.top, gPanelLeft ? edge.right : edge.left + 4, edge.bottom});
 	int x0, y0, x1, y1;
-	if (gMulti)
-		for (int cell = 0; cell < 2; ++cell)
-			for (int side = 0; side < 2; ++side) {
-				ArrowRect(px, py, pw, ph, cell, side, x0, y0, x1, y1);
-				add({x0, y0, x1, y1});
-			}
+	for (int cell = 0; cell < ArrowCells(); ++cell)
+		for (int side = 0; side < 2; ++side) {
+			ArrowRect(px, py, pw, ph, cell, side, x0, y0, x1, y1);
+			add({x0, y0, x1, y1});
+		}
 	PanelPlace places[2];
 	const int count = PureRefPlaces(px, py, pw, ph, places);
 	for (int i = 0; i < count; ++i) {
@@ -2885,7 +2891,7 @@ static PanelButtonSet PanelButtons(int px, int py, int pw, int ph)
 		} else {
 			AddButtonRect(place.rect, x0, y0, x1, y1);
 			add({x0, y0, x1, y1});
-			if (!place.namedBlank && !gCameraSnapped) {
+			if (!place.namedBlank && !gCameraSnapped && gCamOk) {
 				ReasonRect(place.rect, x0, y0, x1, y1);
 				add({x0, y0, x1, y1});
 			}
@@ -3179,6 +3185,12 @@ static void ParallelRows(int y0, int y1, const Fn& fn)
 }
 
 static double gAnchorScale = 0;  // TransformGet scale at ratio 1
+// The overlay is on a stand-in camera (Overlay pressed with no model in Edit,
+// or provisional references waiting): the first model camera that reads is
+// adopted (AdoptModelCamera). The stand-in's scale, any positive value: with
+// it, provisional references show fitted to the document.
+static bool gAwaitModel = false;
+static constexpr double kStandInScale = 100;
 
 // A view's anchor scale taking over (its view snapped to): the ratio is
 // ZBrush's scale over the anchor's, so it changes with the anchor now, not
@@ -3270,6 +3282,10 @@ struct View {
 	std::vector<unsigned char> mask;
 	int gw = 0, gh = 0;
 	double cell = 0, u0 = 0, v0 = 0;
+	// Added with no model in Edit: anchored to the stand-in camera
+	// (kStandInScale, the document's middle) until a model's camera reads
+	// (AdoptModelCamera). Saved as " p" before the path's '|'.
+	bool provisional = false;
 };
 static View gViews[kViewSlots];
 
@@ -3362,8 +3378,9 @@ static void WriteView(FILE* f, const View& v)
 	std::string codes;
 	for (int c : v.codes)
 		codes += (codes.empty() ? "" : ",") + std::to_string(c);
-	fprintf(f, "%d %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %s %.6f|%s\n", v.used ? 1 : 0, v.rx, v.ry, v.rz, v.scale,
-		v.ax, v.ay, v.imgSX, v.imgSY, v.imgX, v.imgY, codes.empty() ? "-1" : codes.c_str(), v.imgRot, v.path.c_str());
+	fprintf(f, "%d %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %s %.6f%s|%s\n", v.used ? 1 : 0, v.rx, v.ry, v.rz, v.scale,
+		v.ax, v.ay, v.imgSX, v.imgSY, v.imgX, v.imgY, codes.empty() ? "-1" : codes.c_str(), v.imgRot, v.provisional ? " p" : "",
+		v.path.c_str());
 }
 
 static bool ReadView(const char* line, View& v)
@@ -3390,6 +3407,9 @@ static bool ReadView(const char* line, View& v)
 	v.path = bar ? bar + 1 : "";
 	while (!v.path.empty() && (v.path.back() == '\n' || v.path.back() == '\r'))
 		v.path.pop_back();
+	// " p" after the image's turn: still on the stand-in camera. Builds
+	// before 491 read the turn and stop there.
+	v.provisional = bar && bar - line >= 2 && bar[-1] == 'p' && bar[-2] == ' ';
 	return true;
 }
 
@@ -3964,6 +3984,8 @@ static void ViewAxes(int slot, double d[3][3])
 // to).
 static int PanelSingleSlot()
 {
+	if (gSinglePick != -2)
+		return gSinglePick;
 	if (gCameraView >= 0)
 		return gCameraView;
 	auto has = [](int s) { return s >= 0 && s < kDefaultView && gViews[s].used; };
@@ -6507,6 +6529,7 @@ static bool FollowSnappedPanel(int slot)
 	if (slot < 0 || gMode != 1 || gPanelFitSlot >= 0)
 		return false;
 	gPanelBlank[slot] = false;
+	gSinglePick = -2;  // a snap shows that view again
 	if (!gMulti || gMultiA == slot)
 		return false;
 	if (gMultiB == slot)
@@ -6911,6 +6934,66 @@ static void FollowCamera(const double pos[3], const double sc[3], const double m
 static double gCamRotNow[9] = {};
 static bool gCamRotHave = false;
 
+// Any reference still on the stand-in camera. Caller holds gOverlayLock.
+static bool AnyProvisional()
+{
+	for (int slot = 0; slot < kDefaultView; ++slot) {
+		if (gViews[slot].used && gViews[slot].provisional)
+			return true;
+		for (int i = 0; i < ReferenceCount(slot); ++i)
+			if (ReferenceAt(slot, i).used && ReferenceAt(slot, i).provisional)
+				return true;
+	}
+	return false;
+}
+
+// The first model camera after the overlay was on the stand-in: references
+// added meanwhile keep their size and place on screen, taking this camera as
+// their anchor as if added now. They are not fitted to the model (a first
+// cylinder says nothing about the reference's size): Auto Fit or the gizmo
+// do that when asked. Caller holds gOverlayLock.
+static void AdoptModelCamera(const double pos[3], const double sc[3])
+{
+	gAwaitModel = false;
+	if (!(sc[0] > 0))
+		return;
+	int adopted = 0;
+	auto adopt = [&](View& v) {
+		if (!v.used || !v.provisional)
+			return;
+		v.scale = sc[0];
+		v.ax = pos[0];
+		v.ay = pos[1];
+		v.provisional = false;
+		++adopted;
+	};
+	for (int slot = 0; slot < kDefaultView; ++slot) {
+		adopt(gViews[slot]);
+		for (int i = 0; i < ReferenceCount(slot); ++i)
+			adopt(ReferenceAt(slot, i));
+	}
+	// The showing image stays where it is: ratio 1 with the camera at its
+	// anchor for an adopted one; a reference anchored before keeps its own.
+	OverlayState& st = gOverlay;
+	const bool shown = gActiveView >= 0 && gActiveView < kDefaultView && gViews[gActiveView].used && gViews[gActiveView].scale > 0;
+	gAnchorScale = shown ? gViews[gActiveView].scale : sc[0];
+	st.ratio = sc[0] / gAnchorScale;
+	st.px = pos[0];
+	st.py = pos[1];
+	st.ax = shown ? gViews[gActiveView].ax : pos[0];
+	st.ay = shown ? gViews[gActiveView].ay : pos[1];
+	st.offX = st.offY = 0;
+	st.fix = 1;
+	if (adopted)
+		SaveViews();
+	gRedrawPending = true;
+	if (FILE* f = OpenLog()) {
+		fprintf(f, "%lu model camera adopted (scale %.4f at %.3f %.3f): %d reference(s) added without a model now follow it\n",
+			GetTickCount(), sc[0], pos[0], pos[1], adopted);
+		fclose(f);
+	}
+}
+
 static void NativeFollow()
 {
 	double pos[3], sc[3], m[9];
@@ -6920,6 +7003,8 @@ static void NativeFollow()
 	if (gCamOk) {
 		memcpy(gCamRotNow, m, sizeof gCamRotNow);
 		gCamRotHave = true;
+		if (gAwaitModel && gOverlay.visible)
+			AdoptModelCamera(pos, sc);
 		FollowCamera(pos, sc, m, Dragging(), GetTickCount());
 	}
 }
@@ -7725,10 +7810,14 @@ static bool SafeCompose(HDC dc, int xd, int yd, DWORD w, DWORD h, int xs, int ys
 	}
 }
 
+static void NoteDocument();
+
 static int WINAPI NativeBlit(HDC dc, int xd, int yd, DWORD w, DWORD h, int xs, int ys, UINT start, UINT lines, const VOID* bits,
 	const BITMAPINFO* bmi, UINT use)
 {
 	InterlockedIncrement(&gBlits);
+	if (gNativeOk)
+		NoteDocument();
 	int result = 0;
 	const LONG64 t0 = PerfNow();
 	// ZBrush's screensaver shows over everything, the references too.
@@ -8093,6 +8182,8 @@ ZFUNC RSOverlayStart(char* text, double, char*, int, char*, int, char**)
 	LoadViews();
 	LoadDisplay();
 	BlankView();
+	// References added without a model take this start's camera.
+	gAwaitModel = AnyProvisional();
 	LeaveCriticalSection(&gOverlayLock);
 	// The canvas, for the first repaint (the blits set it from then on).
 	NativeFrame f;
@@ -8101,6 +8192,30 @@ ZFUNC RSOverlayStart(char* text, double, char*, int, char*, int, char**)
 	InvalidateCanvas(kRepaintStart);
 	ViewLog("overlay on", -1);
 	return 100;
+}
+
+// text: "docW docH": Overlay pressed with no model in Edit, so there is no
+// camera. Starts it on a stand-in camera (the document's middle, ratio 1,
+// kStandInScale) so images can be loaded first; the first model camera that
+// reads is adopted (AdoptModelCamera). Returns as RSOverlayStart.
+ZFUNC RSOverlayStartNoModel(char* text, double, char*, int, char*, int, char**)
+{
+	double dw, dh;
+	if (!text || sscanf(text, "%lf %lf", &dw, &dh) != 2 || dw < 1 || dh < 1)
+		return -1;
+	char args[256];
+	sprintf_s(args, "%.3f %.3f 1 %.3f %.3f %.3f %.3f %.3f", dw, dh, dw * 0.5, dh * 0.5, dw * 0.5, dh * 0.5, kStandInScale);
+	const float result = RSOverlayStart(args, 0, nullptr, 0, nullptr, 0, nullptr);
+	if (result > 0) {
+		EnterCriticalSection(&gOverlayLock);
+		gAwaitModel = true;
+		LeaveCriticalSection(&gOverlayLock);
+		if (FILE* f = OpenLog()) {
+			fprintf(f, "%lu overlay on without a model: stand-in camera until a model is in Edit\n", GetTickCount());
+			fclose(f);
+		}
+	}
+	return result;
 }
 
 // text: "0" and "1" the document's top left on screen, "2" screen pixels per
@@ -8248,8 +8363,10 @@ ZFUNC RSDisplay(char* text, double, char*, int, char*, int, char**)
 						gPanelBlank[old] = false;
 					if (*field >= 0)
 						gPanelBlank[*field] = false;
-				} else if (field == &gMulti || field == &gMode)
+				} else if (field == &gMulti || field == &gMode) {
 					std::fill(std::begin(gPanelBlank), std::end(gPanelBlank), false);
+					gSinglePick = -2;
+				}
 				if ((field == &gMulti || field == &gMode) && gMode == 1)
 					FollowSnappedPanel(gCameraView);
 			}
@@ -10324,6 +10441,7 @@ ZFUNC RSViewOwner(char* text, double, char*, int, char*, int, char**)
 
 static int gPrepSlot = -1;
 static double gPrep[6];
+static bool gPrepStandIn = false;  // gPrep is the stand-in camera's (RSViewPrepNoModel)
 
 // text: "slot scale x y rx ry rz", the view an image is about to be loaded
 // for (RSViewImage takes the path). Returns 1, or -1.
@@ -10336,6 +10454,27 @@ ZFUNC RSViewPrep(char* text, double, char*, int, char*, int, char**)
 		return -1;
 	gPrepSlot = slot;
 	memcpy(gPrep, v, sizeof(gPrep));
+	gPrepStandIn = false;
+	return 1;
+}
+
+// text: "slot": the view an image is about to be loaded for, with no model in
+// Edit (the panel's add button): the stand-in camera's anchor, so the image
+// waits for a model (View::provisional). Returns 1, or -1.
+ZFUNC RSViewPrepNoModel(char* text, double, char*, int, char*, int, char**)
+{
+	const int slot = text ? atoi(text) : -1;
+	if (!text || slot < 0 || slot >= kDefaultView || !gOverlay.visible)
+		return -1;
+	EnsureLock();
+	EnterCriticalSection(&gOverlayLock);
+	gPrepSlot = slot;
+	gPrep[0] = kStandInScale;
+	gPrep[1] = gOverlay.docW * 0.5;
+	gPrep[2] = gOverlay.docH * 0.5;
+	gPrep[3] = gPrep[4] = gPrep[5] = 0;
+	gPrepStandIn = true;
+	LeaveCriticalSection(&gOverlayLock);
 	return 1;
 }
 
@@ -10370,6 +10509,7 @@ static void AnchorSlot(int slot, const double* v)
 }
 
 static void SwitchProject(const std::wstring& dir);
+static void RequestModeSync();
 static std::wstring gCurrentZpr;  // the ZBrush project last opened or saved
 static std::atomic<unsigned> gJefHotkeyProjectLoad{0};
 
@@ -10434,6 +10574,7 @@ static void ResetProjectReferencePresentation()
 // time, and its views and settings loaded. Caller holds both locks.
 static void SwitchProject(const std::wstring& dir)
 {
+	const int modeBefore = gMode;
 	ResetProjectReferencePresentation();
 	gProjectTried = true;
 	gProjectDir = jefstore::ImportProject(dir);
@@ -10455,6 +10596,16 @@ static void SwitchProject(const std::wstring& dir)
 	gDisplayLoaded = false;
 	LoadViews();
 	LoadDisplay();
+	// References added without a model take the next model camera.
+	if (gOverlay.visible && AnyProvisional())
+		gAwaitModel = true;
+	// The mode is saved per project. Changing it here changes only the DLL:
+	// ZBrush's mode switches and Auto Persp follow only the mode buttons'
+	// scripts, so run the new mode's button (build 489 left PureRef lit and
+	// Persp on after a project without references set Classic). PureRef has
+	// nothing to show without an image (its switch greys out): Classic.
+	if (gMode != modeBefore || (gMode == 1 && !AnyViewHasImage()))
+		RequestModeSync();
 }
 
 // ---------------------------------------------------------------------------
@@ -11677,7 +11828,9 @@ static std::vector<std::wstring> PickReferenceImages(HWND owner)
 	return files;
 }
 
-static int AddReferenceImages(int slot, const double* anchor, const std::vector<std::wstring>& files)
+// standIn: Load Images opened with no model in Edit (anchor is the stand-in
+// camera's): the references wait for a model (View::provisional).
+static int AddReferenceImages(int slot, const double* anchor, const std::vector<std::wstring>& files, bool standIn = false)
 {
 	if (slot < 0 || slot >= kDefaultView || anchor[0] <= 0 || files.empty())
 		return 0;
@@ -11718,6 +11871,23 @@ static int AddReferenceImages(int slot, const double* anchor, const std::vector<
 		reference.scale = anchor[0];
 		reference.ax = anchor[1];
 		reference.ay = anchor[2];
+		if (standIn) {
+			// A model may have come into Edit since the dialog opened: then
+			// its camera, as an add with a model takes.
+			double pos[3], sc[3], m[9];
+			if (!gAwaitModel && zbn::Camera(pos, sc, m) && sc[0] > 0) {
+				reference.scale = sc[0];
+				reference.ax = pos[0];
+				reference.ay = pos[1];
+			} else {
+				reference.provisional = true;
+				reference.scale = kStandInScale;
+				reference.ax = gOverlay.docW * 0.5;
+				reference.ay = gOverlay.docH * 0.5;
+				if (gOverlay.visible)
+					gAwaitModel = true;
+			}
+		}
 		if (here) {
 			reference.rx = anchor[3];
 			reference.ry = anchor[4];
@@ -11770,11 +11940,13 @@ ZFUNC RSViewImage(char* text, double, char*, int, char*, int, char**)
 		return -2;
 	double anchor[6];
 	memcpy(anchor, gPrep, sizeof anchor);
+	const bool standIn = gPrepStandIn;
+	gPrepStandIn = false;
 	const bool picker = !text || !*text || strcmp(text, "pick") == 0;
 	const std::vector<std::wstring> files = picker ? PickReferenceImages(gZBrushWnd) : std::vector<std::wstring>{Widen(text)};
 	if (files.empty())
 		return 0;
-	const int added = AddReferenceImages(slot, anchor, files);
+	const int added = AddReferenceImages(slot, anchor, files, standIn);
 	if (added < static_cast<int>(files.size())) {
 		char notice[] = "~Jef: Some images were skipped. Each view holds six readable images.";
 		RSStatus(notice, 0, nullptr, 0, nullptr, 0, nullptr);
@@ -14086,6 +14258,65 @@ static const UINT WM_RS_JEFPRESS = WM_APP + 47;
 static const WPARAM kPressReferencePrevious = 9, kPressReferenceNext = 10, kPressNamedAdd = 11, kPressPanelFit = 12;
 static const WPARAM kPressReopenLoadImages = 13;
 static const WPARAM kPressMatchPoint = 14;
+static const WPARAM kPressModeSync = 15;
+
+// The DLL's mode changed without its button (a project opened), or PureRef
+// has no image left: on ZBrush's thread, run the mode's button.
+static void RequestModeSync()
+{
+	if (gJefKeyWnd)
+		PostMessageW(gJefKeyWnd, WM_RS_JEFPRESS, kPressModeSync, 0);
+}
+
+// ZBrush made a document of its own, not one read from a project: as a
+// project with no references opening. ZBrush's thread.
+static const WPARAM kPressNewDocument = 16;
+static void DocumentReplaced()
+{
+	EnsureLock();
+	EnterCriticalSection(&gTrackLock);
+	EnterCriticalSection(&gOverlayLock);
+	gCurrentZpr.clear();
+	++gZprOpenRevision;
+	gBoardAskPending = false;
+	LoadBoard();
+	OpenAssociatedBoard(L"");
+	SwitchProject(L"");
+	LeaveCriticalSection(&gOverlayLock);
+	LeaveCriticalSection(&gTrackLock);
+	if (gOverlayWnd)
+		PostMessageW(gOverlayWnd, WM_RS_REDRAW, 0, 0);
+}
+
+// Each of ZBrush's blits (its UI thread, the overlay on or off). ZBrush puts
+// a new document object in g_ZDocument for Document > New (sub_1404BEAE0),
+// Document > Open and Revert (sub_1404BE7A0), and when it reads a project
+// (sub_140A51050). A project's comes while the .zpr is still open (its
+// loader, sub_140A5ECD0, parses through the open file and closes it after),
+// so at the blit the file is open or its read has completed (ZprDone: a new
+// open revision) since the last blit. Every other new object is a new
+// document.
+static void NoteDocument()
+{
+	static uintptr_t lastDoc = 0;
+	static uint64_t lastOpen = 0;
+	const uintptr_t doc = zbn::Doc();
+	const uint64_t open = gZprOpenRevision;
+	if (doc && doc != lastDoc) {
+		const bool project = gZprCount != 0 || open != lastOpen;
+		if (lastDoc) {
+			if (FILE* f = OpenLog()) {
+				fprintf(f, "%lu document replaced (%p -> %p): %s\n", GetTickCount(), reinterpret_cast<void*>(lastDoc),
+					reinterpret_cast<void*>(doc), project ? "a project read" : "a new document, as a project without references");
+				fclose(f);
+			}
+			if (!project && gJefKeyWnd)
+				PostMessageW(gJefKeyWnd, WM_RS_JEFPRESS, kPressNewDocument, 0);
+		}
+		lastDoc = doc;
+	}
+	lastOpen = open;
+}
 
 static bool FitPointMouse(WPARAM event)
 {
@@ -14378,6 +14609,25 @@ static LRESULT CALLBACK JefKeyProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
 		ProjectLog(ran ? "panel Auto Fit: script returned" : "panel Auto Fit: script item unavailable", L"");
 		return 0;
 	}
+	if (msg == WM_RS_JEFPRESS && (wp == 2 || wp == 3) && !gMulti) {
+		// Multiview off: step the one image to the next view with an image,
+		// then the empty add slot, as a Multiview cell steps.
+		EnterCriticalSection(&gOverlayLock);
+		LoadViews();
+		const int shown = PanelSingleSlot();
+		gSinglePick = StepViewWithImage(shown, -1, wp == 3 ? 1 : -1);
+		if (gSinglePick >= 0)
+			gPanelBlank[gSinglePick] = false;
+		gRedrawPending = true;
+		if (FILE* f = OpenLog()) {
+			fprintf(f, "%lu panel arrow %s: view %d -> %d\n", GetTickCount(), wp == 3 ? "right" : "left", shown, gSinglePick);
+			fclose(f);
+		}
+		LeaveCriticalSection(&gOverlayLock);
+		if (gOverlayWnd)
+			PostMessageW(gOverlayWnd, WM_RS_REDRAW, 0, 0);
+		return 0;
+	}
 	if (msg == WM_RS_JEFPRESS && wp >= 2 && wp <= 5) {
 		char command[] = "a -3";
 		command[0] = wp < 4 ? 'a' : 'b';
@@ -14386,6 +14636,17 @@ static LRESULT CALLBACK JefKeyProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
 		return 0;
 	}
 	if (msg == WM_RS_JEFPRESS && wp == 6) {
+		// No model in Edit: no camera, so no snapped view to add to. Load
+		// Images instead, where the view is picked (it adds on the stand-in
+		// camera then).
+		EnterCriticalSection(&gOverlayLock);
+		const bool noModel = gOverlay.visible && !gCamOk;
+		LeaveCriticalSection(&gOverlayLock);
+		if (noModel) {
+			ProjectLog("panel add with no model in Edit: Load Images opened", L"");
+			SafeRunHotkey("JEF:Load Images");
+			return 0;
+		}
 		const int place = static_cast<int>(lp);
 		EnterCriticalSection(&gOverlayLock);
 		LoadViews();
@@ -14411,6 +14672,34 @@ static LRESULT CALLBACK JefKeyProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
 		const bool any = AnyViewHasImage();
 		LeaveCriticalSection(&gOverlayLock);
 		SafeEnableItem("JEF:PureRef Mode", any);
+		if (!any)
+			RequestModeSync();
+		return 0;
+	}
+	if (msg == WM_RS_JEFPRESS && wp == kPressModeSync) {
+		EnterCriticalSection(&gOverlayLock);
+		const int mode = gMode;
+		const bool empty = !AnyViewHasImage();
+		LeaveCriticalSection(&gOverlayLock);
+		// The button's own script, so the switches and Auto Persp follow.
+		// Hidden while the overlay is off, it may not run: then the mode
+		// alone, which the menu shows when it next refreshes.
+		const bool classic = mode == 0 || (mode == 1 && empty);
+		const char* item = classic ? "JEF:Classic Mode" : mode == 1 ? "JEF:PureRef Mode" : "JEF:Board Mode";
+		const bool pressed = SafeRunHotkey(item);
+		if (!pressed && classic && mode != 0) {
+			char command[] = "mode 0";
+			RSDisplay(command, 0, nullptr, 0, nullptr, 0, nullptr);
+		}
+		if (FILE* f = OpenLog()) {
+			fprintf(f, "%lu mode sync: mode %d%s, %s %s\n", GetTickCount(), mode, mode == 1 && empty ? " with no image" : "",
+				item, pressed ? "pressed" : "could not be pressed");
+			fclose(f);
+		}
+		return 0;
+	}
+	if (msg == WM_RS_JEFPRESS && wp == kPressNewDocument) {
+		DocumentReplaced();
 		return 0;
 	}
 	if (msg == WM_RS_JEFPRESS && wp == kPressReopenLoadImages) {
@@ -14491,19 +14780,18 @@ static bool MultiButtonMouse(WPARAM wp, POINT hookPt)
 	if (!PanelHover(ow, oh, st))
 		return false;
 	const double mx = pt.x - st.screenX, my = pt.y - st.screenY;
-	// Multiview's arrows cycle the cell's assigned view;
+	// The side arrows cycle the cell's view (Multiview off: the one image's);
 	// greyed (no view has an image), the click goes nowhere.
-	if (gMulti)
-		for (int cell = 0; cell < 2; ++cell)
-			for (int side = 0; side < 2; ++side) {
-				ArrowRect(px, py, pw, ph, cell, side, x0, y0, x1, y1);
-				if (mx >= x0 && my >= y0 && mx < x1 && my < y1 && CanvasAt(pt)) {
-					if (AnyViewHasImage())
-						PostMessageW(gJefKeyWnd, WM_RS_JEFPRESS, static_cast<WPARAM>(2 + cell * 2 + side), 0);
-					gMultiButtonEatUp = true;
-					return true;
-				}
+	for (int cell = 0; cell < ArrowCells(); ++cell)
+		for (int side = 0; side < 2; ++side) {
+			ArrowRect(px, py, pw, ph, cell, side, x0, y0, x1, y1);
+			if (mx >= x0 && my >= y0 && mx < x1 && my < y1 && CanvasAt(pt)) {
+				if (AnyViewHasImage())
+					PostMessageW(gJefKeyWnd, WM_RS_JEFPRESS, static_cast<WPARAM>(2 + cell * 2 + side), 0);
+				gMultiButtonEatUp = true;
+				return true;
 			}
+		}
 	const PanelToolbar bar = PureRefToolbar(px, py, pw, ph);
 	PanelPlace places[2];
 	const int count = PureRefPlaces(px, py, pw, ph, places);
@@ -15254,6 +15542,7 @@ struct ReferenceMenu {
 	double scale = 1;
 	HFONT font = nullptr, small = nullptr, heading = nullptr;
 	double anchor[6] = {};
+	bool standIn = false;  // no model in Edit: anchor is the stand-in camera's
 	int view = 0, active = 0, count[kDefaultView] = {};
 	std::wstring file, notice, previewPath, addUnavailable;
 	std::wstring subjectPath;
@@ -15401,7 +15690,7 @@ static void UpdateSubjectControls(HWND window, const ReferenceMenu& menu)
 		(!menu.editingSubject || auto_fit_subject::Usable(menu.subjectMask)));
 	EnableWindow(GetDlgItem(window, kReferencesResetSubject), available && !menu.choosingPoint &&
 		(menu.editingSubject || auto_fit_subject::Usable(menu.subjectMask)));
-	EnableWindow(GetDlgItem(window, kReferencesMatchPoint), available && !menu.editingSubject && menu.anchor[0] > 0 && gMode != 2);
+	EnableWindow(GetDlgItem(window, kReferencesMatchPoint), available && !menu.editingSubject && menu.anchor[0] > 0 && !menu.standIn && gMode != 2);
 	InvalidateRect(window, nullptr, FALSE);
 }
 
@@ -15437,7 +15726,7 @@ static void RefreshReferenceMenu(HWND window, ReferenceMenu& menu)
 	EnableWindow(GetDlgItem(window, kReferencesAdd), menu.anchor[0] > 0 && menu.count[menu.view] < kReferencesPerView);
 	EnableWindow(GetDlgItem(window, kReferencesRemove), menu.count[menu.view] > 0);
 	const bool any = std::any_of(std::begin(menu.count), std::end(menu.count), [](int count) { return count > 0; });
-	EnableWindow(GetDlgItem(window, kReferencesFitAll), menu.anchor[0] > 0 && any);
+	EnableWindow(GetDlgItem(window, kReferencesFitAll), menu.anchor[0] > 0 && !menu.standIn && any);
 	UpdateSubjectControls(window, menu);
 	RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
@@ -15666,7 +15955,7 @@ static LRESULT CALLBACK ReferenceMenuProc(HWND w, UINT msg, WPARAM wp, LPARAM lp
 			RemoveReference(menu->view);
 		else if (id == kReferencesAdd && menu->anchor[0] > 0 && menu->count[menu->view] < kReferencesPerView) {
 			const auto files = PickReferenceImages(w);
-			const int added = AddReferenceImages(menu->view, menu->anchor, files);
+			const int added = AddReferenceImages(menu->view, menu->anchor, files, menu->standIn);
 			menu->addedView = menu->addedView || (added > 0 && menu->count[menu->view] == 0);
 			if (added < static_cast<int>(files.size()))
 				menu->notice = std::to_wstring(added) + L" added. Each view holds up to six readable images.";
@@ -15692,6 +15981,17 @@ ZFUNC RSReferences(char* text, double editBinding, char*, int, char*, int, char*
 	if (!text || sscanf(text, "%lf %lf %lf %lf %lf %lf", &menu.anchor[0], &menu.anchor[1], &menu.anchor[2],
 			&menu.anchor[3], &menu.anchor[4], &menu.anchor[5]) != 6 || !gOverlay.visible)
 		menu.anchor[0] = 0;
+	// No model in Edit with the overlay on: images can still be added, on
+	// the stand-in camera, and follow the first model's camera.
+	if (menu.anchor[0] <= 0 && (!text || !*text) && gOverlay.visible) {
+		EnterCriticalSection(&gOverlayLock);
+		menu.anchor[0] = kStandInScale;
+		menu.anchor[1] = gOverlay.docW * 0.5;
+		menu.anchor[2] = gOverlay.docH * 0.5;
+		menu.anchor[3] = menu.anchor[4] = menu.anchor[5] = 0;
+		LeaveCriticalSection(&gOverlayLock);
+		menu.standIn = true;
+	}
 	if (menu.anchor[0] <= 0) {
 		if (!text || !*text)
 			menu.addUnavailable = EditRequiredNotice(editBinding);
@@ -16013,10 +16313,14 @@ static struct CompatDlg {
 	int hover = -1;  // 1 Close
 	bool done = false;
 	double s = 1;
+	int viewH = 0;   // the client's height (unscaled): at most the screen's
+	int scroll = 0;  // how far the rows are scrolled (unscaled)
+	bool dragging = false;  // the scroll bar's thumb is held
+	int dragFrom = 0, dragScroll = 0;  // where the drag began: the pointer (client pixels), the scroll
 	HFONT font = nullptr, bold = nullptr, big = nullptr, small = nullptr;
 } gCk;
 
-static const int kCkW = 520, kCkRow0 = 86, kCkRowH = 26, kCkWhyH = 16;
+static const int kCkW = 520, kCkRow0 = 86, kCkRowH = 26, kCkWhyH = 16, kCkFoot = 62;
 static RECT CkRect(int x, int y, int w, int h)
 {
 	const double s = gCk.s;
@@ -16029,7 +16333,29 @@ static int CkRowsBottom()
 		y += kCkRowH + (r.ok && !r.skipped ? 0 : kCkWhyH);
 	return y;
 }
-static RECT CkCloseRect() { return CkRect(kCkW - 140, CkRowsBottom() + 16, 120, 30); }
+// The rows scroll between the header and the Close button, which stay put.
+static int CkRowsEnd() { return gCk.viewH - kCkFoot; }
+static int CkMaxScroll() { return std::max(0, CkRowsBottom() - CkRowsEnd()); }
+static RECT CkCloseRect() { return CkRect(kCkW - 140, CkRowsEnd() + 16, 120, 30); }
+
+// The scroll bar (unscaled): its track, and its thumb's top and height.
+// Clicked in a wider column than it is drawn, so it is easy to catch.
+static const int kCkBarX = kCkW - 14, kCkBarW = 4, kCkBarHitX = kCkW - 22, kCkBarHitW = 20;
+static void CkThumb(int& at, int& thumb)
+{
+	const int track = CkRowsEnd() - kCkRow0, total = std::max(1, CkRowsBottom() - kCkRow0), most = CkMaxScroll();
+	thumb = std::min(track, std::max(24, track * track / total));
+	at = kCkRow0 + (most ? (track - thumb) * gCk.scroll / most : 0);
+}
+
+static void CkScrollBy(HWND w, int by)
+{
+	const int to = std::clamp(gCk.scroll + by, 0, CkMaxScroll());
+	if (to != gCk.scroll) {
+		gCk.scroll = to;
+		InvalidateRect(w, nullptr, FALSE);
+	}
+}
 
 static void CkPaint(HWND w, HDC out)
 {
@@ -16057,11 +16383,17 @@ static void CkPaint(HWND w, HDC out)
 		sum += L", " + std::to_wstring(skipped) + L" not checked";
 	HkText(dc, L"ZBrush " + ver + L"  \x00B7  " + sum, CkRect(20, 48, kCkW - 40, 20), gCk.bold, failed ? red : green, left);
 	HkFill(dc, CkRect(20, 76, kCkW - 40, 1), panel);
-	int y = kCkRow0;
+	const RECT area = CkRect(0, kCkRow0, kCkW, CkRowsEnd() - kCkRow0);
+	IntersectClipRect(dc, area.left, area.top, area.right, area.bottom);
+	int y = kCkRow0 - gCk.scroll;
 	for (size_t i = 0; i < gCk.rows.size(); ++i) {
 		const CompatRow& r = gCk.rows[i];
 		const bool note = !r.ok || r.skipped;
 		const int h = kCkRowH + (note ? kCkWhyH : 0);
+		if (y + h <= kCkRow0 || y >= CkRowsEnd()) {
+			y += h;
+			continue;
+		}
 		if (i % 2)
 			HkFill(dc, CkRect(20, y, kCkW - 40, h), RGB(43, 43, 43));
 		HkText(dc, r.name, CkRect(30, y, 360, kCkRowH), gCk.font, text, left);
@@ -16071,6 +16403,15 @@ static void CkPaint(HWND w, HDC out)
 			HkText(dc, r.why, CkRect(30, y + kCkRowH - 6, kCkW - 60, kCkWhyH), gCk.small, dim, left | DT_END_ELLIPSIS);
 		y += h;
 	}
+	SelectClipRgn(dc, nullptr);
+	// Where the rows are scrolled to, when they don't all fit.
+	if (CkMaxScroll()) {
+		int at = 0, thumb = 0;
+		CkThumb(at, thumb);
+		HkFill(dc, CkRect(kCkBarX, kCkRow0, kCkBarW, CkRowsEnd() - kCkRow0), panel);
+		HkFill(dc, CkRect(kCkBarX, at, kCkBarW, thumb), gCk.dragging || gCk.hover == 2 ? RGB(170, 170, 170) : RGB(120, 120, 120));
+	}
+	HkFill(dc, CkRect(20, CkRowsEnd(), kCkW - 40, 1), panel);
 	const RECT c = CkCloseRect();
 	HkFill(dc, c, gCk.hover == 1 ? RGB(250, 160, 60) : orange);
 	HkText(dc, L"Close", c, gCk.bold, RGB(20, 20, 20), centre);
@@ -16094,8 +16435,22 @@ static LRESULT CALLBACK CkProc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 		return 1;
 	case WM_MOUSEMOVE: {
 		const POINT p = {static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+		if (gCk.dragging) {
+			// The thumb follows the pointer: its travel is the track less its
+			// height, the whole scroll range.
+			int at = 0, thumb = 0;
+			CkThumb(at, thumb);
+			const int travel = CkRowsEnd() - kCkRow0 - thumb;
+			const double moved = (p.y - gCk.dragFrom) / gCk.s;
+			if (travel > 0)
+				CkScrollBy(w, gCk.dragScroll + static_cast<int>(moved * CkMaxScroll() / travel + (moved >= 0 ? 0.5 : -0.5)) - gCk.scroll);
+			return 0;
+		}
 		const RECT c = CkCloseRect();
-		const int h = PtInRect(&c, p) ? 1 : -1;
+		int at = 0, thumb = 0;
+		CkThumb(at, thumb);
+		const RECT knob = CkRect(kCkBarHitX, at, kCkBarHitW, thumb);
+		const int h = PtInRect(&c, p) ? 1 : CkMaxScroll() && PtInRect(&knob, p) ? 2 : -1;
 		if (h != gCk.hover) {
 			gCk.hover = h;
 			InvalidateRect(w, nullptr, FALSE);
@@ -16111,13 +16466,51 @@ static LRESULT CALLBACK CkProc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 	case WM_LBUTTONDOWN: {
 		const POINT p = {static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
 		const RECT c = CkCloseRect();
-		if (PtInRect(&c, p))
+		if (PtInRect(&c, p)) {
 			gCk.done = true;
+			return 0;
+		}
+		// The scroll bar: the thumb is dragged; the track either side of it
+		// pages toward the click, as Windows' scroll bars do.
+		const RECT bar = CkRect(kCkBarHitX, kCkRow0, kCkBarHitW, CkRowsEnd() - kCkRow0);
+		if (CkMaxScroll() && PtInRect(&bar, p)) {
+			int at = 0, thumb = 0;
+			CkThumb(at, thumb);
+			const int y = static_cast<int>(p.y / gCk.s);
+			if (y >= at && y < at + thumb) {
+				gCk.dragging = true;
+				gCk.dragFrom = p.y;
+				gCk.dragScroll = gCk.scroll;
+				SetCapture(w);
+				InvalidateRect(w, nullptr, FALSE);
+			} else
+				CkScrollBy(w, (y < at ? -1 : 1) * (CkRowsEnd() - kCkRow0 - kCkRowH));
+		}
 		return 0;
 	}
+	case WM_LBUTTONUP:
+		if (gCk.dragging)
+			ReleaseCapture();
+		return 0;
+	case WM_CAPTURECHANGED:
+		if (gCk.dragging) {
+			gCk.dragging = false;
+			InvalidateRect(w, nullptr, FALSE);
+		}
+		return 0;
+	case WM_MOUSEWHEEL:
+		// Three rows a notch, as Windows scrolls lines.
+		CkScrollBy(w, -GET_WHEEL_DELTA_WPARAM(wp) * kCkRowH * 3 / WHEEL_DELTA);
+		return 0;
 	case WM_KEYDOWN:
 		if (wp == VK_ESCAPE || wp == VK_RETURN)
 			gCk.done = true;
+		else if (wp == VK_UP || wp == VK_DOWN)
+			CkScrollBy(w, wp == VK_UP ? -kCkRowH : kCkRowH);
+		else if (wp == VK_PRIOR || wp == VK_NEXT)
+			CkScrollBy(w, (wp == VK_PRIOR ? -1 : 1) * (CkRowsEnd() - kCkRow0 - kCkRowH));
+		else if (wp == VK_HOME || wp == VK_END)
+			CkScrollBy(w, wp == VK_HOME ? -gCk.scroll : CkMaxScroll());
 		return 0;
 	case WM_CLOSE:
 		gCk.done = true;
@@ -16157,13 +16550,26 @@ static void CompatShow(HWND owner, const std::vector<CompatRow>& rows)
 		registered = RegisterClassExW(&wc) != 0;
 	}
 	const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU, ex = WS_EX_DLGMODALFRAME;
-	RECT r = {0, 0, static_cast<LONG>(kCkW * gCk.s), static_cast<LONG>((CkRowsBottom() + 62) * gCk.s)};
-	AdjustWindowRectEx(&r, style, FALSE, ex);
 	RECT o = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
 	if (owner)
 		GetWindowRect(owner, &o);
+	// As tall as the rows need, but no taller than the screen it shows on
+	// (its work area: not under the taskbar); the rows scroll in what's left.
+	MONITORINFO mi = {sizeof mi};
+	RECT work = o;
+	if (GetMonitorInfoW(owner ? MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST) : MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &mi))
+		work = mi.rcWork;
+	RECT frame = {0, 0, 0, 0};
+	AdjustWindowRectEx(&frame, style, FALSE, ex);
+	const int fitH = static_cast<int>((work.bottom - work.top - (frame.bottom - frame.top)) / gCk.s);
+	gCk.viewH = std::max(kCkRow0 + kCkRowH * 3 + kCkFoot, std::min(CkRowsBottom() + kCkFoot, fitH));
+	gCk.scroll = 0;
+	gCk.dragging = false;
+	RECT r = {0, 0, static_cast<LONG>(kCkW * gCk.s), static_cast<LONG>(gCk.viewH * gCk.s)};
+	AdjustWindowRectEx(&r, style, FALSE, ex);
 	const int ww = r.right - r.left, wh = r.bottom - r.top;
-	HWND w = CreateWindowExW(ex, L"JefCompat", L"Jef: Compatibility Check", style, (o.left + o.right - ww) / 2, std::max<int>(0, (o.top + o.bottom - wh) / 2),
+	const int top = std::clamp<int>((o.top + o.bottom - wh) / 2, work.top, std::max<int>(work.top, work.bottom - wh));
+	HWND w = CreateWindowExW(ex, L"JefCompat", L"Jef: Compatibility Check", style, (o.left + o.right - ww) / 2, top,
 		ww, wh, owner, nullptr, inst, nullptr);
 	if (w) {
 		if (HMODULE dwm = LoadLibraryW(L"dwmapi.dll")) {

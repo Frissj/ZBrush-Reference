@@ -95,18 +95,15 @@ Jef was called JRef before build 266. Installing it removes the old
 
 ## Getting started
 
-1. Press **Overlay** at any time. Jef starts automatically when ZBrush's
-   **Edit** button is lit. After drawing a model, click **Edit** or use its
-   current ZBrush shortcut while the model is still selected. The waiting
-   message and **Guide** check the current layout for a visible Edit button
-   and show its location in the ZBrush window alongside the shortcut.
-   If Edit is off the shelf, Jef checks which menus contain that command.
-   It prefers a custom menu when both the original and a custom copy are
-   available. If it can't verify a route, it leaves out the menu name.
-   If Edit is already lit, Jef starts immediately.
+1. Press **Overlay** at any time, with or without a model. Without a model
+   in Edit, the images show fitted to the document until one is. The first
+   model in Edit doesn't resize them: they keep their size and place on
+   screen and follow the camera from then on. Use **Auto Fit** or the gizmo
+   to fit them to the model.
 2. Open **JEF > Load Images**, pick a view, and press **Add Images**.
    Select one or more files. Choose a numbered slot to set that view's active
-   reference and see its preview.
+   reference and see its preview. Auto Fit All and Match Point need a model
+   in Edit.
 3. If the image needs lining up, press **Move + Scale Gizmo** next to **Auto Persp**.
    Drag inside it to move it, and drag a corner or edge (or right-drag) to
    scale it. Click off the image or press Esc when you're done.
@@ -119,7 +116,7 @@ All controls are in the **JEF** menu, from the top:
 
 | Control | What it does |
 | --- | --- |
-| Overlay / Overlay Off | Overlay waits for **Edit** before showing references and controls. **Overlay Off** cancels the wait or hides the active overlay. |
+| Overlay / Overlay Off | Overlay shows the references and controls, with or without a model in Edit. **Overlay Off** hides the overlay. |
 | Classic Mode / PureRef Mode / Board Mode | The display mode: the image behind the model, in a panel at the side, or a board of your own images in that panel. |
 | Switch Mode | Goes between Classic Mode and PureRef Mode (from Board Mode, back to whichever of them you opened Board Mode from). |
 | Board bar | Board only: along the bottom of the board, under the hotkeys. **Add Images** puts any number of images on the board. **Edit** puts a red cross at the top right of every image (click it to take the image off) and a blue corner at its bottom right (drag it to scale the image, the same both ways). ZBrush's menus show over the board, and a click on the board closes them, as a click anywhere off them does in ZBrush. **Ctrl+Z** over the board (Ctrl+Shift+Z or Ctrl+Y redoes) takes back adding, taking off, moving and scaling images and an import, up to 200 steps; loading a board starts its history again. **Save** (Ctrl+S) saves the board over its own file, and is faint when there is nothing to save; a board with no file yet asks for one. **Save As** (Ctrl+Shift+S) saves the board to a new `.jefboard` file (it suggests the next free number, `Board_02`, `Board_03` ..., and never saves over a file already there). The board's name shows at the left of the hotkeys' row, with an orange dot and "(unsaved)" while it has changes not saved. **Load Board** loads a saved board; if the board has changes you haven't saved, it asks first whether to save them, go on without saving, or cancel. It also loads **PureRef boards** (`.pur`, PureRef 1.x and 2.x): their images go onto the board where PureRef had them, at the same sizes (rotation and crops are not kept). Jef stores embedded images and available linked images in the shared image library. Save Board then saves it as a Jef board. **F** with the cursor over the board fits the view round all its images. **Maximize** / **Minimize** is the same as Board Widescreen. A saved board never changes after it is saved: what you change goes to Jef's working copy until you save it. Closing ZBrush with changes not saved asks first, as PureRef does: save them, close without, or keep ZBrush open. Changes not saved are not brought back: next time the board opens as it was last saved (empty if it was never saved). See [Boards and ZBrush projects](#boards-and-zbrush-projects). |
