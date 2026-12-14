@@ -3773,6 +3773,22 @@ struct PointerPosition {
 	float x = 0, y = 0;
 };
 
+// The native slider record under the pointer's capture. IGet reads the
+// numeric type at +0x1a and the value at +0x20 on ZBrush 2023.1.1 and
+// 2027.1.0.1. Jef's sliders use the plain value, without percent conversion.
+inline uintptr_t CapturedSlider(float& value)
+{
+	const State& s = S();
+	uintptr_t pointer = 0, capture = 0, item = 0;
+	uint16_t type = 0;
+	if (!s.oPointerCapture || !s.oItemRecord || !s.pointerGlobal ||
+		!Get(s.pointerGlobal, pointer) || !pointer || !Get(pointer + s.oPointerCapture, capture) || !capture ||
+		!Get(capture + s.oItemRecord, item) || !item || !Get(item + 0x1a, type) ||
+		!(type & 6) || (type & 0x4000) || !Get(item + 0x20, value) || !std::isfinite(value))
+		return 0;
+	return item;
+}
+
 inline uintptr_t ReadPointer(PointerPosition& position)
 {
 	const State& s = S();

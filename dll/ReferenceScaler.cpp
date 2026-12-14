@@ -345,7 +345,7 @@ ZFUNC RSAnchorGet(char* text, double, char*, int, char*, int, char**)
 
 // The DLL's build number, so the script can tell when ZBrush still has an
 // older DLL loaded (the overlay keeps it loaded until ZBrush closes).
-static const int kDllBuild = 495;
+static const int kDllBuild = 496;
 
 ZFUNC RSVersion(char*, double, char*, int, char*, int, char**)
 {
@@ -1346,6 +1346,53 @@ static int gGamma = 100, gSat = 100;
 // Model Opacity, in percent: under 100, Classic shows the reference through
 // the model as Image Plane does (from the plugin's slider, saved likewise).
 static int gModelOpacity = 75;
+
+enum class ImageAdjustControl { None, Gamma, Saturation, ModelOpacity, Height, Width, X, Y, Turn };
+static const char* const kImageAdjustPaths[] = {
+	"JEF:Image Adjust:Gamma", "JEF:Image Adjust:Saturation", "JEF:Image Adjust:Model Opacity",
+	"JEF:Image Adjust:Placement Debug:Height", "JEF:Image Adjust:Placement Debug:Width",
+	"JEF:Image Adjust:Placement Debug:X", "JEF:Image Adjust:Placement Debug:Y", "JEF:Image Adjust:Placement Debug:Turn"
+};
+struct ImageAdjustPreview {
+	ImageAdjustControl control = ImageAdjustControl::None;
+	double value = 0;
+	int view = -1;
+	uint64_t project = 0;
+	bool operator==(const ImageAdjustPreview&) const = default;
+};
+// Only ZBrush's drawing thread uses the preview. The ZScript callbacks
+// still commit the settings and handle placement undo when the drag ends.
+static ImageAdjustPreview gImageAdjustPreview;
+static uintptr_t gImageAdjustItems[std::size(kImageAdjustPaths)] = {};
+
+static double ImagePlacementValue(double value, double unit, bool turn, bool shift)
+{
+	if (shift)
+		return std::max(-100000.0, std::min(100000.0, value));
+	if (turn)
+		return value - 360 * floor((value + 180) / 360);
+	return std::max(0.1, std::min(10000.0, value)) / unit;
+}
+
+static int PreviewLevel(ImageAdjustControl control, int committed)
+{
+	return gImageAdjustPreview.control == control ? static_cast<int>(gImageAdjustPreview.value) : committed;
+}
+
+static void PreviewPlacement(OverlayState& st, int view)
+{
+	const auto& preview = gImageAdjustPreview;
+	if (view < 0 || preview.view != view || preview.project != gReferenceProjectRevision)
+		return;
+	switch (preview.control) {
+	case ImageAdjustControl::Height: st.imgSY = ImagePlacementValue(preview.value, 100, false, false); break;
+	case ImageAdjustControl::Width: st.imgSX = ImagePlacementValue(preview.value, 100, false, false); break;
+	case ImageAdjustControl::X: st.imgX = ImagePlacementValue(preview.value, 1, false, true); break;
+	case ImageAdjustControl::Y: st.imgY = ImagePlacementValue(preview.value, 1, false, true); break;
+	case ImageAdjustControl::Turn: st.imgRot = ImagePlacementValue(preview.value, 1, true, false); break;
+	default: break;
+	}
+}
 // Zoom Out, in percent: the panel's cells show the images this many times
 // smaller than the canvas shows the model (Multiview slider, saved likewise).
 static int gCellZoomOut = 200;
@@ -2631,11 +2678,13 @@ static void DrawLevels(Buffer32& dst, const std::vector<Level>& levels, double x
 	if (cx0 >= cx1 || cy0 >= cy1)
 		return;
 	// Gamma (on the unpremultiplied colour) and saturation.
-	const bool adjust = gGamma != 100 || gSat != 100;
+	const int gamma = PreviewLevel(ImageAdjustControl::Gamma, gGamma);
+	const int saturation = PreviewLevel(ImageAdjustControl::Saturation, gSat);
+	const bool adjust = gamma != 100 || saturation != 100;
 	unsigned char gammaLut[256];
 	for (int i = 0; i < 256; ++i)
-		gammaLut[i] = static_cast<unsigned char>(255 * pow(i / 255.0, 100.0 / gGamma) + 0.5);
-	const int sat = gSat * 256 / 100;
+		gammaLut[i] = static_cast<unsigned char>(255 * pow(i / 255.0, 100.0 / gamma) + 0.5);
+	const int sat = saturation * 256 / 100;
 	if (rot != 0) {
 		// Turned: each pixel's place in the image, turned back about its centre.
 		const double a = rot * kPi / 180, c = cos(a), s = sin(a), mx = x0 + dispW * 0.5, my = y0 + dispH * 0.5;
@@ -3341,6 +3390,18 @@ static bool ViewHasImage(int s)
 static bool gViewsLoaded = false;
 static int gActiveView = -1;
 static bool gViewAway = true;
+
+// Placement Debug edits the displayed view. Before a view has been snapped
+// to, its values apply to the first view that has a reference.
+static int ImageAdjustView()
+{
+	if (gActiveView >= 0 && gActiveView < kViewSlots && gViews[gActiveView].used)
+		return gActiveView;
+	for (int view = 0; view < kDefaultView; ++view)
+		if (gViews[view].used)
+			return view;
+	return -1;
+}
 // Pending silhouette work for the overlay thread: 1 record, 2 match.
 static int gViewJob = 0, gViewJobSlot = -1;
 static DWORD gViewJobAt = 0, gViewSettledAt = 0;
@@ -3778,6 +3839,7 @@ static bool ViewLayout(int slot, const OverlayState& st, OverlayState& out, std:
 	out.imgX = v.imgX;
 	out.imgY = v.imgY;
 	out.imgRot = v.imgRot;
+	PreviewPlacement(out, slot);
 	if (slot != gActiveView) {
 		out.offX = out.offY = 0;
 		out.fix = 1;
@@ -7117,6 +7179,8 @@ static bool NativeLayout(const NativeFrame& f, OverlayState& st, bool& rebuilt)
 	gCanvasRect = {f.fx0, f.fy0, f.fx1, f.fy1};
 	NativeFollow();
 	st = o;
+	if (gMode == 0)
+		PreviewPlacement(st, gActiveView);
 	const uint64_t projectRevision = gReferenceProjectRevision;
 	const bool redraw = gRedrawPending;
 	gRedrawPending = false;
@@ -7354,7 +7418,7 @@ static void ComposeRows(const unsigned char* src, int srcStride, int wx0, int wy
 	const int refW = gRefLayer.w, refH = gRefLayer.h;
 	const bool fitting = ReferenceFitActive();
 	const uint32_t* giz = gGizmoLayer.bits && gGizmoLayer.w == f.ow && gGizmoLayer.h == f.oh ? reinterpret_cast<const uint32_t*>(gGizmoLayer.bits) : nullptr;
-	const int m = (100 - gModelOpacity) * 256 / 100;
+	const int m = (100 - PreviewLevel(ImageAdjustControl::ModelOpacity, gModelOpacity)) * 256 / 100;
 	int px = 0, py = 0, pw = 0, ph = 0;
 	PanelRect(f.ow, f.oh, px, py, pw, ph);
 	const bool hover = PanelHover(f.ow, f.oh, st);
@@ -7812,12 +7876,50 @@ static bool SafeCompose(HDC dc, int xd, int yd, DWORD w, DWORD h, int xs, int ys
 
 static void NoteDocument();
 
+static void RefreshImageAdjustPreview()
+{
+	ImageAdjustPreview next;
+	float value = 0;
+	if (gOverlay.visible && gImageAdjustItems[0] && GetKeyState(VK_LBUTTON) < 0 && ZBrushInFront()) {
+		if (const uintptr_t item = zbn::CapturedSlider(value)) {
+			const auto found = std::find(std::begin(gImageAdjustItems), std::end(gImageAdjustItems), item);
+			if (found != std::end(gImageAdjustItems))
+				next.control = static_cast<ImageAdjustControl>(1 + (found - gImageAdjustItems));
+		}
+	}
+	switch (next.control) {
+	case ImageAdjustControl::None: break;
+	case ImageAdjustControl::Gamma: next.value = std::lround(std::clamp(value, 0.2f, 3.0f) * 100); break;
+	case ImageAdjustControl::Saturation: next.value = std::lround(std::clamp(value, 0.0f, 200.0f)); break;
+	case ImageAdjustControl::ModelOpacity: next.value = std::lround(std::clamp(value, 0.0f, 1.0f) * 100); break;
+	default:
+		EnterCriticalSection(&gOverlayLock);
+		next.view = ImageAdjustView();
+		next.project = gReferenceProjectRevision;
+		LeaveCriticalSection(&gOverlayLock);
+		next.value = value;
+		break;
+	}
+	if (next == gImageAdjustPreview)
+		return;
+	gImageAdjustPreview = next;
+	EnterCriticalSection(&gOverlayLock);
+	gRedrawPending = true;
+	LeaveCriticalSection(&gOverlayLock);
+	if (gMode == 2 && BoardWindowUp())
+		BoardRedraw();
+	else
+		InvalidateCanvas(kRepaintAdjust);
+}
+
 static int WINAPI NativeBlit(HDC dc, int xd, int yd, DWORD w, DWORD h, int xs, int ys, UINT start, UINT lines, const VOID* bits,
 	const BITMAPINFO* bmi, UINT use)
 {
 	InterlockedIncrement(&gBlits);
-	if (gNativeOk)
+	if (gNativeOk) {
 		NoteDocument();
+		RefreshImageAdjustPreview();
+	}
 	int result = 0;
 	const LONG64 t0 = PerfNow();
 	// ZBrush's screensaver shows over everything, the references too.
@@ -10184,16 +10286,13 @@ ZFUNC RSImage(char* text, double, char*, int, char*, int, char**)
 	// one, and a typed value goes into it. Build 202 left a typed value
 	// nowhere while the slider kept it (a user's Width 129.4734 showed, the
 	// image stayed at 100).
-	int idle = -1;
-	for (int i = 0; !showing && idle < 0 && i < kDefaultView; ++i)
-		if (gViews[i].used)
-			idle = i;
+	const int idle = showing ? -1 : ImageAdjustView();
 	if (!showing && idle >= 0 && field) {
 		View& v = gViews[idle];
 		double* vf = field == &gOverlay.imgSX ? &v.imgSX : field == &gOverlay.imgSY ? &v.imgSY : turn ? &v.imgRot : field == &gOverlay.imgX ? &v.imgX : &v.imgY;
 		if (n == 2) {
 			const double was = *vf * unit;
-			*vf = shift ? std::max(-100000.0, std::min(100000.0, value)) : turn ? value - 360 * floor((value + 180) / 360) : std::max(0.1, std::min(10000.0, value)) / unit;
+			*vf = ImagePlacementValue(value, unit, turn, shift);
 			SaveViews();
 			if (FILE* f = OpenLog()) {
 				fprintf(f, "%lu image typed into %s: %g (was %g); view %d (not showing) now width %.4f height %.4f x %.2f y %.2f turn %.3f\n", GetTickCount(), name,
@@ -10209,7 +10308,7 @@ ZFUNC RSImage(char* text, double, char*, int, char*, int, char**)
 		gRedrawPending = true;
 	} else if (field && n == 2) {
 		const AdjustState before = AdjustNow();
-		*field = shift ? std::max(-100000.0, std::min(100000.0, value)) : turn ? value - 360 * floor((value + 180) / 360) : std::max(0.1, std::min(10000.0, value)) / unit;
+		*field = ImagePlacementValue(value, unit, turn, shift);
 		// Each typed value in the log, with the input it came from (a user
 		// found the Front image's Height at 20.87, the X they had typed, and
 		// nothing showed which input had taken it).
@@ -14740,6 +14839,9 @@ static LRESULT CALLBACK JefKeyProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
 		PerfScope p(kPerfHotkeyItems);
 		for (int i = 0; i < kHotkeyCount; ++i)
 			gJefKeyItems[i].store(SafeHotkeyItem(kHotkeyItems[i]));
+		if (gOverlay.visible && !gImageAdjustItems[0])
+			for (size_t i = 0; i < std::size(gImageAdjustItems); ++i)
+				gImageAdjustItems[i] = SafeHotkeyItem(kImageAdjustPaths[i]);
 		RefreshJefHotkeySettings();
 		RefreshJefProjectHotkeys();
 		if (!gNativeModalActive && !gFileDialog) ApplyProjectMatches();
