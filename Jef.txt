@@ -22,9 +22,9 @@
 [IConfig, 2022]
 [IShowActions, 0]
 
-[VarDef, zrsBuild, "build 496"]
+[VarDef, zrsBuild, "build 500"]
 [VarDef, zrsDll, "Jef_Data\Jef64.dll"]
-[VarDef, zrsDllBuild, 496]
+[VarDef, zrsDllBuild, 500]
 [VarDef, zrsHotkeyRow, 0]
 [VarDef, zrsAny, 0]
 [VarDef, zrsPerspKey, 0]
@@ -972,7 +972,7 @@
 // A button, not a switch: Move + Scale Gizmo also ends by Esc or a click off the
 // image, which the plugin cannot see to unlight a switch.
 [IButton, "JEF:Move + Scale Gizmo",
-	"Move, scale and turn the image with the handles at its centre. Ctrl+Z undoes. Esc, Enter or a click off the image when done.",
+	"Move, scale and turn the image with the handles at its centre. Alt-drag pans the canvas. Ctrl+Z undoes. Esc, Enter or a click off the image when done.",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressAdjust] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
 	, 0, 0.5
 ]
@@ -1061,7 +1061,7 @@
 
 // Hidden legacy path so startup can transfer a native ZBrush hotkey.
 [IButton, "JEF:Image Adjust:Move + Scale Gizmo",
-	"Move, scale and turn the image with the handles at its centre. Ctrl+Z undoes. Esc, Enter or a click off the image when done.",
+	"Move, scale and turn the image with the handles at its centre. Alt-drag pans the canvas. Ctrl+Z undoes. Esc, Enter or a click off the image when done.",
 	[If, zrsBusy == 0, [VarSet, zrsBusy, 1] [RoutineCall, ZRSPressAdjust] [RoutineCall, ZRSImageSliders] [VarSet, zrsBusy, 0]]
 	, 0, 1
 ]

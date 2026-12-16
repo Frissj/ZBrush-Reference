@@ -32,7 +32,9 @@
 #include <ppl.h>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <type_traits>
+#include <utility>
 #include "AutoFit.h"
 #include "AutoFitFeatures.h"
 #include "AutoFitGeometry.h"
@@ -345,7 +347,7 @@ ZFUNC RSAnchorGet(char* text, double, char*, int, char*, int, char**)
 
 // The DLL's build number, so the script can tell when ZBrush still has an
 // older DLL loaded (the overlay keeps it loaded until ZBrush closes).
-static const int kDllBuild = 496;
+static const int kDllBuild = 500;
 
 ZFUNC RSVersion(char*, double, char*, int, char*, int, char**)
 {
@@ -399,6 +401,7 @@ static HWND gOverlayWnd = nullptr;
 static DWORD gOverlayThreadId = 0;
 static const UINT WM_RS_REDRAW = WM_APP + 1;
 static const UINT WM_RS_AUTOFIT = WM_APP + 3;  // lParam: the AutoFitPhoto RSAutoFit read
+static const UINT WM_RS_ADJUSTUNDO = WM_APP + 4;
 struct AutoFitPhoto;
 static int AutoFitOnOverlay(AutoFitPhoto* pressed = nullptr);
 static void RequestPlacementLog(const char* why, DWORD delay);
@@ -508,6 +511,7 @@ static bool Dragging()
 // Adjust Image: while on, mouse buttons on the canvas go to the image (ZBrush
 // does not see them): drag inside it to move it, drag a corner (or drag with
 // the right button) to scale it about its centre, click off it to finish.
+// Alt-drag belongs to ZBrush so its camera can pan while the gizmo is on.
 // A low-level mouse and keyboard hook takes them, on its own thread so
 // ZBrush's drawing never delays the system's input: ZBrush reads the buttons'
 // state as well as their messages, and only a low-level hook keeps both from
@@ -515,7 +519,6 @@ static bool Dragging()
 static std::atomic<bool> gAdjust{false};
 static volatile bool gAdjustEscape = false;  // Esc pressed or clicked off the image: the worker turns Adjust Image off
 static bool gAdjustEatUp = false;  // the click that ended Adjust Image: ZBrush sees neither its down nor its up
-static volatile LONG gAdjustUndoKey = 0;  // Ctrl+Z 1 (undo), 2 (redo): the key hook asks, the worker does it
 extern "C" IMAGE_DOS_HEADER __ImageBase;
 static void ProjectLog(const char* what, const std::wstring& path);
 static constexpr ULONG_PTR kJefNativeKey = 0x4A45464B;
@@ -654,10 +657,10 @@ static LRESULT CALLBACK KeyHook(int code, WPARAM wp, LPARAM lp)
 		// undo would take back sculpting instead).
 		if ((k->vkCode == 'Z' || k->vkCode == 'Y') && (GetAsyncKeyState(VK_CONTROL) & 0x8000) && ZBrushInFront()) {
 			if (down)
-				gAdjustUndoKey = k->vkCode == 'Y' || (GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 2 : 1;
+				PostMessageW(gOverlayWnd, WM_RS_ADJUSTUNDO, k->vkCode == 'Y' || (GetAsyncKeyState(VK_SHIFT) & 0x8000), 0);
 			return 1;
 		}
-	} else if (code == HC_ACTION && BoardOn()) {
+	} else if (code == HC_ACTION) {
 		const KBDLLHOOKSTRUCT* k = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lp);
 		if (BoardKeyHook(k->vkCode, wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN))
 			return 1;
@@ -963,8 +966,10 @@ struct AdjustState {
 	bool operator==(const AdjustState& o) const { return sx == o.sx && sy == o.sy && x == o.x && y == o.y && rot == o.rot; }
 };
 static AdjustState gAdjust0;
-static std::vector<AdjustState> gAdjustUndo, gAdjustRedo;
-static int gAdjustUndoView = -1;  // the view the steps are for
+struct AdjustStep {
+	AdjustState placement;
+	std::optional<AdjustState> manualBeforeAutoFit;
+};
 
 static AdjustState AdjustNow()
 {
@@ -982,20 +987,16 @@ static void AdjustApply(const AdjustState& a)
 	s.imgRot = a.rot;
 }
 
-// Keeps a step to undo (before a change). Caller holds the lock.
-static int ActiveViewSlot();
+static void AdjustRemember(const AdjustState& before);
 
-static void AdjustRemember(const AdjustState& before)
+static void FinishAdjustDrag()
 {
-	if (gAdjustUndoView != ActiveViewSlot()) {
-		gAdjustUndo.clear();
-		gAdjustRedo.clear();
-		gAdjustUndoView = ActiveViewSlot();
+	if (!gAdjustDrag) return;
+	gAdjustDrag = 0;
+	if (!(AdjustNow() == gAdjust0)) {
+		AdjustRemember(gAdjust0);
+		SaveAdjustToView();
 	}
-	gAdjustUndo.push_back(before);
-	if (gAdjustUndo.size() > 100)
-		gAdjustUndo.erase(gAdjustUndo.begin());
-	gAdjustRedo.clear();
 }
 
 // The handles' centre on the overlay, for the image's rectangle x0, y0, w,
@@ -1037,6 +1038,8 @@ static bool AdjustMouse(WPARAM wp, POINT pt)
 	switch (wp) {
 	case WM_LBUTTONDOWN:
 	case WM_RBUTTONDOWN: {
+		if (!gAdjustDrag && (GetAsyncKeyState(VK_MENU) & 0x8000))
+			return false;
 		double x0 = 0, y0 = 0, w = 0, h = 0;
 		// Overlay pixels from here on.
 		const double mx = pt.x - st.screenX, my = pt.y - st.screenY;
@@ -1162,30 +1165,14 @@ static bool AdjustMouse(WPARAM wp, POINT pt)
 	case WM_RBUTTONUP:
 		if (!gAdjustDrag)
 			return false;
-		gAdjustDrag = 0;
-		if (!(AdjustNow() == gAdjust0))
-			AdjustRemember(gAdjust0);
-		SaveAdjustToView();
+		FinishAdjustDrag();
 		return true;
 	}
 	return false;
 }
 
 // Ctrl+Z (undo) or Ctrl+Shift+Z (redo) of Adjust Image. Caller holds the lock.
-static bool AdjustUndo(bool redo)
-{
-	if (gAdjustUndoView != ActiveViewSlot() || gAdjustDrag)
-		return false;
-	std::vector<AdjustState>& from = redo ? gAdjustRedo : gAdjustUndo;
-	std::vector<AdjustState>& to = redo ? gAdjustUndo : gAdjustRedo;
-	if (from.empty())
-		return false;
-	to.push_back(AdjustNow());
-	AdjustApply(from.back());
-	from.pop_back();
-	SaveAdjustToView();
-	return true;
-}
+static bool AdjustUndo(bool redo);
 
 // One step of drawing a layer: a rectangle filled (replacing what is there),
 // or an image drawn over what is there, clipped to the rectangle, run on a
@@ -2047,7 +2034,8 @@ static RECT gBoardWidgets = {};
 // shows in a window of its own, gBoardWnd, over the panel's strip of ZBrush's
 // window, or (widescreen) over all of it. The panel draws the images only
 // while that window is not up.
-static bool gBoardEdit = false, gBoardWide = false;
+static std::atomic<bool> gBoardEdit{false};
+static bool gBoardWide = false;
 static HWND gBoardWnd = nullptr;
 static const int kBoardCross = 22, kBoardCrossIn = 6;  // the cross's square, and its inset from the corner
 static const int kBoardBarHeight = 76;  // the bar along the bottom of the board's window
@@ -2322,7 +2310,7 @@ static void BoardPress(WPARAM wp, POINT pt, double ox, double oy)
 	gBoardDrag = 2;
 	gBoardStartX = gBoardPanX;
 	gBoardStartY = gBoardPanY;
-	if (wp != WM_LBUTTONDOWN)
+	if (wp != WM_LBUTTONDOWN || (GetAsyncKeyState(VK_MENU) & 0x8000))
 		return;
 	ox += gBoardPanX;
 	oy += gBoardPanY;
@@ -3323,6 +3311,12 @@ struct View {
 	bool used = false;
 	double rx = 0, ry = 0, rz = 0, scale = 0, ax = 0, ay = 0;
 	double imgSX = 1, imgSY = 1, imgX = 0, imgY = 0, imgRot = 0;  // Adjust Image
+	// While an automatic fit is on screen, this is the placement on disk.
+	std::optional<AdjustState> manualBeforeAutoFit;
+	// Session history follows this reference when it moves into or out of its slot.
+	std::vector<AdjustStep> undo, redo;
+	AdjustState Placement() const { return {imgSX, imgSY, imgX, imgY, imgRot}; }
+	void SetPlacement(const AdjustState& a) { imgSX = a.sx; imgSY = a.sy; imgX = a.x; imgY = a.y; imgRot = a.rot; }
 	// The view's rotation matrices as read from ZBrush's memory (it keeps a
 	// few copies, not all laid out alike), each packed by RotCode.
 	std::vector<int> codes;
@@ -3439,8 +3433,9 @@ static void WriteView(FILE* f, const View& v)
 	std::string codes;
 	for (int c : v.codes)
 		codes += (codes.empty() ? "" : ",") + std::to_string(c);
+	const auto a = v.manualBeforeAutoFit.value_or(v.Placement());
 	fprintf(f, "%d %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %s %.6f%s|%s\n", v.used ? 1 : 0, v.rx, v.ry, v.rz, v.scale,
-		v.ax, v.ay, v.imgSX, v.imgSY, v.imgX, v.imgY, codes.empty() ? "-1" : codes.c_str(), v.imgRot, v.provisional ? " p" : "",
+		v.ax, v.ay, a.sx, a.sy, a.x, a.y, codes.empty() ? "-1" : codes.c_str(), a.rot, v.provisional ? " p" : "",
 		v.path.c_str());
 }
 
@@ -3452,6 +3447,9 @@ static bool ReadView(const char* line, View& v)
 		&v.ax, &v.ay, &v.imgSX, &v.imgSY, &v.imgX, &v.imgY, codes, &v.imgRot);
 	if (got < 7)
 		return false;
+	v.manualBeforeAutoFit.reset();
+	v.undo.clear();
+	v.redo.clear();
 	if (got < 12 || v.imgSX <= 0 || v.imgSY <= 0) {
 		v.imgSX = v.imgSY = 1;
 		v.imgX = v.imgY = v.imgRot = 0;
@@ -3770,37 +3768,79 @@ static AdjustState CanonicalAdjustment(const OverlayState& frame, const AdjustSt
 		frame.ay+frame.fix*(frame.docH*.5+a.y-frame.ay-frame.offY)-frame.docH*.5, a.rot};
 }
 
-static void SaveAdjustToView()
+static bool AdjustFrameNeedsRebase()
+{
+	return !gViewAway && gOverlay.fix > 0 && (gOverlay.offX != 0 || gOverlay.offY != 0 || gOverlay.fix != 1);
+}
+
+// Store each step in the reference's snapped coordinates, so later pans and
+// view switches do not move the placement that undo will restore.
+static AdjustStep MakeAdjustStep(const View& view, const AdjustState& placement)
+{
+	return {AdjustFrameNeedsRebase() ? CanonicalAdjustment(gOverlay, placement) : placement, view.manualBeforeAutoFit};
+}
+
+static void AdjustRemember(const AdjustState& before)
+{
+	if (gActiveView < 0 || gActiveView >= kViewSlots) return;
+	View& view = gViews[gActiveView];
+	view.undo.push_back(MakeAdjustStep(view, before));
+	if (view.undo.size() > 100) view.undo.erase(view.undo.begin());
+	view.redo.clear();
+}
+
+static void StoreAdjustToView(bool automatic)
 {
 	if (gActiveView < 0 || gActiveView >= kViewSlots)
 		return;
 	// The displayed adjustment can include a temporary turn/pan frame.
 	// Store it in the snapped view's frame, which ActivateView restores.
-	// Rebase the live image and its undo history together: this preserves
-	// every displayed pixel now and when the same view is snapped to later.
-	if (!gViewAway && gOverlay.fix>0 && (gOverlay.offX!=0 || gOverlay.offY!=0 || gOverlay.fix!=1)) {
+	// Rebase the live image to preserve every displayed pixel. History is
+	// already stored in the snapped coordinates.
+	if (AdjustFrameNeedsRebase()) {
 		const auto frame=gOverlay;
 		AdjustApply(CanonicalAdjustment(frame,AdjustNow()));
-		if (gAdjustUndoView==gActiveView) {
-			for(auto& a:gAdjustUndo) a=CanonicalAdjustment(frame,a);
-			for(auto& a:gAdjustRedo) a=CanonicalAdjustment(frame,a);
-		}
 		gOverlay.offX=gOverlay.offY=0; gOverlay.fix=1;
 		gRedrawPending=true;
 		if(FILE* f=OpenLog()) {
-			fprintf(f,"%lu image placement rebased to view %d: temporary offset %.3f %.3f scale %.6f; saved width %.6f height %.6f x %.3f y %.3f turn %.3f\n",
+			fprintf(f,"%lu image placement rebased to view %d: temporary offset %.3f %.3f scale %.6f; width %.6f height %.6f x %.3f y %.3f turn %.3f\n",
 				GetTickCount(),gActiveView,frame.offX,frame.offY,frame.fix,gOverlay.imgSX,gOverlay.imgSY,gOverlay.imgX,gOverlay.imgY,gOverlay.imgRot);
 			fclose(f);
 		}
 	}
 	View& v = gViews[gActiveView];
-	v.imgSX = gOverlay.imgSX;
-	v.imgSY = gOverlay.imgSY;
-	v.imgX = gOverlay.imgX;
-	v.imgY = gOverlay.imgY;
-	v.imgRot = gOverlay.imgRot;
-	SaveViews();
+	if (automatic && !v.manualBeforeAutoFit) v.manualBeforeAutoFit = v.Placement();
+	v.SetPlacement(AdjustNow());
 	ViewLog("adjusted", gActiveView);
+}
+
+static void SaveAdjustToView()
+{
+	if (gActiveView < 0 || gActiveView >= kViewSlots) return;
+	StoreAdjustToView(false);
+	gViews[gActiveView].manualBeforeAutoFit.reset();
+	SaveViews();
+}
+
+static bool AdjustUndo(bool redo)
+{
+	if (gAdjustDrag || gActiveView < 0 || gActiveView >= kViewSlots) return false;
+	View& view = gViews[gActiveView];
+	auto& from = redo ? view.redo : view.undo;
+	auto& to = redo ? view.undo : view.redo;
+	if (from.empty()) return false;
+	to.push_back(MakeAdjustStep(view, AdjustNow()));
+	const auto step = from.back();
+	from.pop_back();
+	AdjustApply(step.placement);
+	if (AdjustFrameNeedsRebase()) {
+		gOverlay.offX = gOverlay.offY = 0;
+		gOverlay.fix = 1;
+	}
+	StoreAdjustToView(false);
+	view.manualBeforeAutoFit = step.manualBeforeAutoFit;
+	SaveViews();
+	return true;
 }
 
 // Snapped to a view that has no image: nothing is shown (black) until a view
@@ -8004,6 +8044,17 @@ static LRESULT CALLBACK WorkerProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
 				LogPlacement("auto fit applied, still framed");
 			return r;
 		}
+	case WM_RS_ADJUSTUNDO: {
+		EnterCriticalSection(&gOverlayLock);
+		const bool changed = gAdjust && AdjustUndo(wp != 0);
+		if (changed) gRedrawPending = true;
+		LeaveCriticalSection(&gOverlayLock);
+		if (changed) {
+			LogPlacement(wp ? "reference placement redo" : "reference placement undo");
+			InvalidateCanvas(kRepaintAdjust);
+		}
+		return 0;
+	}
 	case WM_RS_REDRAW:
 		EnterCriticalSection(&gOverlayLock);
 		gRedrawPending = true;
@@ -8098,19 +8149,11 @@ static DWORD WINAPI WorkerThread(LPVOID ready)
 			gPlaceLogAt = 0;
 			LogPlacement(gPlaceLogWhy);
 		}
-		if (gAdjustUndoKey) {
-			EnterCriticalSection(&gOverlayLock);
-			const LONG key = InterlockedExchange(&gAdjustUndoKey, 0);
-			if (gAdjust && AdjustUndo(key == 2))
-				gRedrawPending = true;
-			LeaveCriticalSection(&gOverlayLock);
-			InvalidateCanvas(kRepaintAdjust);
-		}
 		if (gAdjustEscape) {
 			EnterCriticalSection(&gOverlayLock);
 			gAdjustEscape = false;
 			if (gAdjust) {
-				SaveAdjustToView();
+				FinishAdjustDrag();
 				gAdjust = false;
 				gAdjustDrag = 0;
 				gRedrawPending = true;
@@ -9363,6 +9406,107 @@ static bool AutoFitProfilePrepare(const OverlayState& st, Gdiplus::Bitmap& sourc
 	return any;
 }
 
+// A half sculpt can share one exterior outline with the reference. Fit the
+// same side in both directions and anchor the vertical extent so an arm or
+// shoulder alone cannot set the scale. The full subject still needs to fit
+// between the top and bottom of the reference image.
+struct BackProfileFit {
+	auto_fit_profile::Pose pose;
+	double error = 1;
+	bool reliable = false;
+};
+
+static BackProfileFit FitBackProfile(const auto_fit_profile::Side& profile)
+{
+	using auto_fit_profile::P2;
+	const double top = profile.model.front().y, bottom = profile.model.back().y;
+	const double photoTop = profile.photo.front().y, photoBottom = profile.photo.back().y;
+	if (photoTop <= 2 || photoBottom >= profile.photoNearest.h - 2) return {};
+	const double height = bottom - top, photoHeight = photoBottom - photoTop;
+	const double nominal = height / photoHeight;
+	const auto middle = [](const std::vector<P2>& points) {
+		std::vector<double> xs;
+		for (const auto& p : points) xs.push_back(p.x);
+		const auto median = xs.begin() + xs.size() / 2;
+		std::nth_element(xs.begin(), median, xs.end());
+		return P2{*median, (points.front().y + points.back().y) * .5};
+	};
+	const P2 modelCentre = middle(profile.model), photoCentre = middle(profile.photo);
+	const auto poseOf = [&](const auto_fit::Fit& fit) {
+		auto_fit_profile::Pose pose{fit.scale, fit.angle};
+		const P2 centre = auto_fit_profile::Apply(pose, photoCentre);
+		pose.tx = fit.x - centre.x;
+		pose.ty = fit.y - centre.y;
+		return pose;
+	};
+	const auto evaluate = [&](const auto_fit::Fit& fit, int samples, int* supported = nullptr) {
+		if (fabs(log(fit.scale / nominal)) > .075 || fabs(fit.angle) > .18) return 1.0;
+		const auto pose = poseOf(fit);
+		const double limit = height * .04;
+		const auto meanError = [&](const std::vector<P2>& points, bool fromModel, std::array<double, 4>& coverage) {
+			double error = 0;
+			const size_t count = std::min(points.size(), size_t(samples));
+			std::array<int, 4> countByBand{};
+			const double first = points.front().y, span = points.back().y - first;
+			for (size_t i = 0; i < count; ++i) {
+				const P2 p = points[i * (points.size() - 1) / (count - 1)];
+				double distance;
+				if (fromModel) {
+					profile.photoNearest.Find(auto_fit_profile::Invert(pose, p), distance);
+					distance *= pose.s;
+				} else {
+					profile.modelNearest.Find(auto_fit_profile::Apply(pose, p), distance);
+				}
+				const int band = std::min(3, int(4 * (p.y - first) / span));
+				++countByBand[band];
+				coverage[band] += distance <= height * .024;
+				error += std::min(distance, limit);
+			}
+			for (int band = 0; band < 4; ++band) coverage[band] /= std::max(1, countByBand[band]);
+			return error / count;
+		};
+		std::array<double, 4> fromModel{}, fromPhoto{};
+		const double modelError = meanError(profile.model, true, fromModel);
+		const double photoError = meanError(profile.photo, false, fromPhoto);
+		const double topError = fabs(auto_fit_profile::Apply(pose, profile.photo.front()).y - top);
+		const double bottomError = fabs(auto_fit_profile::Apply(pose, profile.photo.back()).y - bottom);
+		if (supported && topError <= height * .025 && bottomError <= height * .025)
+			for (int band = 0; band < 4; ++band)
+				*supported += std::min(fromModel[band], fromPhoto[band]) >= .65;
+		return (.5 * (modelError + photoError) + .24 * (topError + bottomError)) / height;
+	};
+	std::vector<auto_fit::Fit> grid;
+	for (int z = -3; z <= 3; ++z)
+		for (int turn = -4; turn <= 4; ++turn)
+			for (int x = -4; x <= 4; ++x)
+				for (int y = -3; y <= 3; ++y)
+					grid.push_back({nominal * exp(z * .023), turn * .035,
+						modelCentre.x + x * height * .026, modelCentre.y + y * height * .021});
+	concurrency::parallel_for(size_t(0), grid.size(), [&](size_t i) { grid[i].error = evaluate(grid[i], 64); });
+	const auto less = [](const auto_fit::Fit& a, const auto_fit::Fit& b) { return a.error < b.error; };
+	std::stable_sort(grid.begin(), grid.end(), less);
+	const auto apart = [height](const auto_fit::Fit& a, const auto_fit::Fit& b) {
+		return hypot(a.x - b.x, a.y - b.y) > height * .045 ||
+			fabs(log(a.scale / b.scale)) > .06 || fabs(a.angle - b.angle) > .075;
+	};
+	std::vector<auto_fit::Fit> seeds;
+	for (const auto& fit : grid) {
+		if (std::all_of(seeds.begin(), seeds.end(), [&](const auto& seed) { return apart(seed, fit); })) seeds.push_back(fit);
+		if (seeds.size() == 8) break;
+	}
+	concurrency::parallel_for(size_t(0), seeds.size(), [&](size_t i) {
+		const auto score = [&](const auto_fit::Fit& fit) { return -evaluate(fit, 160); };
+		seeds[i] = auto_fit_features::MinimizeLocal(seeds[i], score, .072, height * .05, .09);
+		seeds[i].error = evaluate(seeds[i], 256);
+	});
+	const auto best = *std::min_element(seeds.begin(), seeds.end(), less);
+	double rival = 1;
+	for (const auto& fit : seeds) if (apart(fit, best)) rival = std::min(rival, fit.error);
+	int supported = 0;
+	const double error = evaluate(best, 256, &supported);
+	return {poseOf(best), error, supported >= 3 && error <= .018 && rival >= error + .002};
+}
+
 // Each Auto Fit's inputs, saved for replaying it offline with
 // dll\test\AutoFitDepthTest.cpp (its "real saved depth" case), in
 // Jef_Data\autofit_case\: case.bin, the canvas depth at every second document
@@ -9560,7 +9704,7 @@ static int AutoFitOnOverlay(AutoFitPhoto* pressed)
 		const double degrees = finalAngle*180/kPi;
 		AdjustState placement{finalScale,finalScale,finalX,finalY,degrees-360*floor((degrees+180)/360)};
 		if (modelFramed) {
-			// SaveAdjustToView rebases the live image and undo history together.
+			// StoreAdjustToView rebases the live image into the snapped view.
 			// Convert the fit from the snapped view into the live frame first.
 			placement.sx /= live.fix;
 			placement.sy /= live.fix;
@@ -9574,7 +9718,7 @@ static int AutoFitOnOverlay(AutoFitPhoto* pressed)
 		AdjustRemember(before);
 		AdjustApply(placement);
 		gAdjustDrag = 0;
-		SaveAdjustToView(); gRedrawPending = true;
+		StoreAdjustToView(true); gRedrawPending = true;
 		const auto applied=AdjustNow();
 		LeaveCriticalSection(&gOverlayLock);
 		if (FILE* f = OpenLog()) {
@@ -9944,6 +10088,22 @@ static int AutoFitOnOverlay(AutoFitPhoto* pressed)
 			}
 			if (useProfile) { finalScale=ps; finalX=px; finalY=py; finalAngle=pa; featureFit=true; }
 		}
+		if (slot == 1 && !featureFit && featureJudged && run.photoOutline && unseen <= boundary * .08) {
+			BackProfileFit best;
+			for (int i = 0; i < 2; ++i) if (run.ready[i]) {
+				const auto side = FitBackProfile(run.sides[i]);
+				if (side.reliable && side.error < best.error) best = side;
+			}
+			if (FILE* f = OpenLog()) {
+				fprintf(f, "%lu auto fit Back profile: error %.6f, %s\n", GetTickCount(), best.error,
+					best.reliable ? "accepted" : "uncertain");
+				fclose(f);
+			}
+			if (best.reliable) {
+				AutoFitProfilePlacement(st, run, best.pose, finalScale, finalX, finalY, finalAngle);
+				featureFit = true;
+			}
+		}
 		// Outline-based matches need an outline. On random noise the
 		// exterior geometry (Dafoe Right: reliable 1, score .697) and the
 		// silhouette fallback (DeathClaw side: error .027 < .035) both
@@ -9965,7 +10125,10 @@ static int AutoFitOnOverlay(AutoFitPhoto* pressed)
 	// but a far basin turned 125 degrees reached .334 (1.41x, under 1.45),
 	// and a partial placement only 1.10x ahead of its rival replaced it,
 	// badly wrong (y -16 for -67).
-	if(!featureFit && featureJudged && photoShape && unseen<=boundary*.08) {
+	// On Back, a one-sided outline can line up with part of the reference
+	// even when the shared landmarks disagree. Let the subject-mask fallback
+	// check overlap in both directions when Back's features are ambiguous.
+	if(slot != 1 && !featureFit && featureJudged && photoShape && unseen<=boundary*.08) {
 		const DWORD partialStarted=GetTickCount();
 		const auto partial=auto_fit::PartialSearch(photo,auto_fit::PartialPrepare(model));
 		const double partialLead=partial.rival/std::max(1e-9,partial.score);
@@ -10211,16 +10374,20 @@ ZFUNC RSAdjust(char* text, double, char*, int, char*, int, char**)
 		for (View& v : gViews) {
 			v.imgSX = v.imgSY = 1;
 			v.imgX = v.imgY = v.imgRot = 0;
+			v.manualBeforeAutoFit.reset();
+			v.undo.clear();
+			v.redo.clear();
 		}
 		for (ReferenceSet& refs : gReferences)
 			for (View& v : refs.entries) {
 				v.imgSX = v.imgSY = 1;
 				v.imgX = v.imgY = v.imgRot = 0;
+				v.manualBeforeAutoFit.reset();
+				v.undo.clear();
+				v.redo.clear();
 			}
 		gOverlay.imgSX = gOverlay.imgSY = 1;
 		gOverlay.imgX = gOverlay.imgY = gOverlay.imgRot = 0;
-		gAdjustUndo.clear();
-		gAdjustRedo.clear();
 		SaveViews();
 		gRedrawPending = true;
 		LeaveCriticalSection(&gOverlayLock);
@@ -10245,7 +10412,7 @@ ZFUNC RSAdjust(char* text, double, char*, int, char*, int, char**)
 		result = 1;
 	} else {
 		if (!on && gAdjust)
-			SaveAdjustToView();
+			FinishAdjustDrag();
 		gAdjust = on;
 		gAdjustDrag = 0;
 		gRedrawPending = true;
@@ -10291,12 +10458,15 @@ ZFUNC RSImage(char* text, double, char*, int, char*, int, char**)
 		View& v = gViews[idle];
 		double* vf = field == &gOverlay.imgSX ? &v.imgSX : field == &gOverlay.imgSY ? &v.imgSY : turn ? &v.imgRot : field == &gOverlay.imgX ? &v.imgX : &v.imgY;
 		if (n == 2) {
-			const double was = *vf * unit;
+			const double was = *vf;
 			*vf = ImagePlacementValue(value, unit, turn, shift);
-			SaveViews();
+			if (*vf != was) {
+				v.manualBeforeAutoFit.reset();
+				SaveViews();
+			}
 			if (FILE* f = OpenLog()) {
 				fprintf(f, "%lu image typed into %s: %g (was %g); view %d (not showing) now width %.4f height %.4f x %.2f y %.2f turn %.3f\n", GetTickCount(), name,
-					value, was, idle, 100 * v.imgSX, 100 * v.imgSY, v.imgX, v.imgY, v.imgRot);
+					value, was * unit, idle, 100 * v.imgSX, 100 * v.imgSY, v.imgX, v.imgY, v.imgRot);
 				fclose(f);
 			}
 		}
@@ -10319,9 +10489,10 @@ ZFUNC RSImage(char* text, double, char*, int, char*, int, char**)
 				gActiveView, 100 * a.sx, 100 * a.sy, a.x, a.y, a.rot);
 			fclose(f);
 		}
-		if (!(AdjustNow() == before))
+		if (!(AdjustNow() == before)) {
 			AdjustRemember(before);
-		SaveAdjustToView();
+			SaveAdjustToView();
+		}
 		gRedrawPending = true;
 		result = static_cast<float>(*field * unit);
 	} else if (field) {
@@ -10660,6 +10831,16 @@ static void ResetProjectReferencePresentation()
 	gAutoFitCapturing = false;
 	gFitPointArmed = false;
 	gFitPoint = {};
+	gAdjustDrag = 0;
+	for (auto& view : gViews) {
+		view.undo.clear();
+		view.redo.clear();
+	}
+	for (auto& refs : gReferences)
+		for (auto& view : refs.entries) {
+			view.undo.clear();
+			view.redo.clear();
+		}
 	++gReferenceProjectRevision;
 	gCameraView = -1;
 	SetCameraSnapped(false);
@@ -11725,9 +11906,6 @@ static void SetReference(int slot, int index)
 static void RefreshReference(int slot)
 {
 	if (gActiveView == slot) {
-		gAdjustUndo.clear();
-		gAdjustRedo.clear();
-		gAdjustUndoView = -1;
 		if (!gViews[slot].used)
 			BlankView();
 		else if (gViewAway)
@@ -12005,9 +12183,6 @@ static int AddReferenceImages(int slot, const double* anchor, const std::vector<
 			gPanelBlank[slot] = false;
 			SetReference(slot, index);
 			if (here) {
-				gAdjustUndo.clear();
-				gAdjustRedo.clear();
-				gAdjustUndoView = -1;
 				ActivateView(slot);
 			} else if (codes.empty())
 				ShowViewAway(slot);
@@ -12313,7 +12488,7 @@ ZFUNC RSStatus(char* text, double durationMs, char*, int, char*, int, char**)
 static void ShowAdjustHint()
 {
 	ShowStatus("~~Press Esc or Enter to Complete\\nSquare and arrows move, arms scale (the corner one evenly; Shift: each way), "
-		"ring turns (Shift: 15 degree steps). Ctrl+Z undoes.", 0, true);
+		"ring turns (Shift: 15 degree steps). Alt-drag pans the canvas. Ctrl+Z undoes.", 0, true);
 }
 
 static void ClearAdjustHint()
@@ -17393,6 +17568,7 @@ static void BoardWheelQueue(int delta, POINT pt)
 // this, here as everywhere (JefKeyHook).
 static const UINT WM_RS_BOARDKEY = WM_APP + 42;
 static const UINT WM_RS_BOARDWHEEL = WM_APP + 43;  // wp the wheel's delta, lp the cursor (screen)
+static const WPARAM kBoardFinishEdit = 8;
 
 // The wheel with the cursor over the board's window: posted to it (the
 // mouse hook's thread, no lock taken). False if the cursor is elsewhere.
@@ -17409,7 +17585,18 @@ static bool BoardWheelPost(int delta)
 static bool BoardKeyHook(DWORD vk, bool down)
 {
 	HWND wnd = gBoardWnd;
-	if (!wnd || !IsWindowVisible(wnd) || !ZBrushInFront())
+	if (vk == VK_RETURN || vk == VK_ESCAPE) {
+		static bool consumed[2] = {};
+		bool& held = consumed[vk == VK_ESCAPE];
+		if (!down) return std::exchange(held, false);
+		if (held) return true;
+		if (!BoardOn() || !wnd || !IsWindowVisible(wnd) || !gBoardEdit || !JefHotkeyWindowActive() ||
+			((GetAsyncKeyState(VK_SHIFT) | GetAsyncKeyState(VK_CONTROL) | GetAsyncKeyState(VK_MENU)) & 0x8000) || SafeKeysToText(vk))
+			return false;
+		held = PostMessageW(wnd, WM_RS_BOARDKEY, kBoardFinishEdit, 0) != 0;
+		return held;
+	}
+	if (!BoardOn() || !wnd || !IsWindowVisible(wnd) || !ZBrushInFront())
 		return false;
 	POINT cur;
 	RECT r;
@@ -17449,6 +17636,17 @@ static LRESULT CALLBACK BoardWndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
 {
 	switch (msg) {
 	case WM_RS_BOARDKEY:
+		if (wp == kBoardFinishEdit) {
+			EnterCriticalSection(&gOverlayLock);
+			if (BoardOn() && gBoardEdit.exchange(false)) {
+				if (gBoardDrag) BoardRelease();
+				BoardRedraw();
+			}
+			LeaveCriticalSection(&gOverlayLock);
+			KillTimer(wnd, kBoardDragTimer);
+			if (GetCapture() == wnd) ReleaseCapture();
+			return 0;
+		}
 		if (wp == 6 || wp == 7) {
 			// Save, Save As: their dialogs take no lock.
 			if (wp == 6)

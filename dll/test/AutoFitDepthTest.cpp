@@ -67,12 +67,39 @@ int main(int argc,char** argv) {
 	gViews[0].used=true; gViews[0].path=gOverlayPath;
 	gOverlay.imgSX=gOverlay.imgSY=0.8; gOverlay.imgX=40; gOverlay.imgY=-20;
 	const auto before=AdjustNow();
+	SaveAdjustToView();
 	const int fit=AutoFitOnOverlay();
 	if(fit!=1) printf("AutoFitOnOverlay returned %d\n",fit);
 	Check(fit==1,"full Auto Fit succeeds with the JRef palette covering part of the model");
 	Check(fit==1 && fabs(gOverlay.imgSX-1)<0.02 && fabs(gOverlay.imgX)<3 && fabs(gOverlay.imgY)<3,
 		"full Auto Fit applies the recovered photo placement");
-	Check(!gAdjustUndo.empty() && gAdjustUndo.back()==before,"full Auto Fit keeps the previous placement as one undo step");
+	Check(!gViews[0].undo.empty() && gViews[0].undo.back().placement==before,"full Auto Fit keeps the previous placement as one undo step");
+	const auto onDisk = [&]() {
+		View saved;
+		FILE* file = jefstore::OpenRead(ViewsPath());
+		bool read = false;
+		if (file) {
+			char line[8192];
+			read = fgets(line, sizeof line, file) && ReadView(line, saved);
+			fclose(file);
+		}
+		return read ? std::optional{saved.Placement()} : std::nullopt;
+	};
+	const auto automatic = AdjustNow();
+	SaveViews();
+	Check(onDisk() == before, "saving project metadata leaves the manual placement on disk after Auto Fit");
+	Check(AdjustUndo(false) && AdjustNow() == before && AdjustUndo(true) && AdjustNow() == automatic && onDisk() == before,
+		"undo and redo keep the automatic placement temporary");
+	AdjustRemember(automatic);
+	gOverlay.imgX = 24;
+	SaveAdjustToView();
+	const auto manual = onDisk();
+	const auto shown = AdjustNow();
+	Check(manual && fabs(manual->sx - shown.sx) < 1e-6 && fabs(manual->sy - shown.sy) < 1e-6 &&
+		fabs(manual->x - shown.x) < 1e-6 && fabs(manual->y - shown.y) < 1e-6 && fabs(manual->rot - shown.rot) < 1e-6,
+		"an explicit placement adjustment is saved");
+	Check(AdjustUndo(false) && AdjustNow() == automatic && onDisk() == before,
+		"undoing a manual edit restores the stored placement and the temporary fit");
 	// The result does not depend on where the image was before: a placement
 	// moved, scaled and turned off by hand fits back to the same place.
 	{
@@ -89,6 +116,64 @@ int main(int argc,char** argv) {
 		}
 		Check(same,"Auto Fit gives the same placement from a badly moved, scaled and turned start");
 		AdjustApply(good);
+	}
+	{
+		const auto front = AdjustNow();
+		AdjustRemember(front);
+		gOverlay.imgX += 16;
+		SaveAdjustToView();
+		const auto frontEdited = AdjustNow();
+		gActiveView = 1;
+		gViews[1].used = true;
+		gViews[1].path = gOverlayPath;
+		AdjustApply({0.8, 0.8, 40, -20, 0});
+		const auto backStart = AdjustNow();
+		const int back = AutoFitOnOverlay();
+		Check(back == 1 && fabs(gOverlay.imgSX - 1) < .02 && fabs(gOverlay.imgX) < 3 && fabs(gOverlay.imgY) < 3,
+			"Auto Fit still applies a clear Back match");
+		const auto backFitted = AdjustNow();
+		gActiveView = 0;
+		AdjustApply(gViews[0].Placement());
+		Check(AdjustUndo(false) && AdjustNow() == front && AdjustUndo(true) && AdjustNow() == frontEdited,
+			"Front undo and redo survive fitting Back");
+		gActiveView = 1;
+		AdjustApply(gViews[1].Placement());
+		Check(AdjustUndo(false) && AdjustNow() == backStart && AdjustUndo(true) && AdjustNow() == backFitted,
+			"Back undo and redo survive returning to Front");
+		gActiveView = 0;
+		AdjustApply(gViews[0].Placement());
+		gOverlay.offX = 32;
+		gOverlay.offY = -18;
+		gOverlay.imgX += gOverlay.offX;
+		gOverlay.imgY += gOverlay.offY;
+		Check(AdjustUndo(false) && AdjustNow() == front && AdjustUndo(true) && AdjustNow() == frontEdited,
+			"placement history stays in the snapped view after a pan correction");
+	}
+	{
+		const auto original = AdjustNow();
+		auto& refs = gReferences[0];
+		refs.entries.resize(2);
+		refs.maskIds = {0, 1};
+		refs.entries[1].used = true;
+		refs.entries[1].path = gOverlayPath;
+		SetReference(0, 1);
+		AdjustApply(gViews[0].Placement());
+		const auto alternate = AdjustNow();
+		AdjustRemember(alternate);
+		gOverlay.imgY = 12;
+		SaveAdjustToView();
+		const auto alternateEdited = AdjustNow();
+		SetReference(0, 0);
+		AdjustApply(gViews[0].Placement());
+		Check(AdjustUndo(false) && AdjustUndo(true) && AdjustNow() == original,
+			"returning from an alternate keeps the first reference's history");
+		SetReference(0, 1);
+		AdjustApply(gViews[0].Placement());
+		Check(AdjustUndo(false) && AdjustNow() == alternate && AdjustUndo(true) && AdjustNow() == alternateEdited,
+			"the alternate has its own placement history after switching references");
+		SetReference(0, 0);
+		AdjustApply(gViews[0].Placement());
+		refs = ReferenceSet{};
 	}
 	// An empty plane has no model to fit: refused, the placement left alone.
 	std::fill(plane.begin(),plane.end(),32608.0f);
@@ -111,6 +196,8 @@ int main(int argc,char** argv) {
 	}
 	if(argc>=5 && atoi(argv[3])>0 && atoi(argv[4])>0) {
 		const bool side=argc>=8 && strcmp(argv[7],"side")==0;
+		const bool expectRefusal = argc >= 8 && strcmp(argv[7], "reject") == 0;
+		const bool expectFit = argc >= 8 && strcmp(argv[7], "accept") == 0;
 		// A case may carry its own view slot, anchor and benchmark placement
 		// in its metadata ("slot N", "anchor ax ay", "bench width x y turn");
 		// without them, the Dafoe captures' values.
@@ -137,6 +224,7 @@ int main(int argc,char** argv) {
 				fclose(meta);
 			}
 		}
+		if (expectFit && !hasBench) return 2;
 		const int replaySlot=caseSlot>=0?caseSlot:side?2:0;
 		const int fw=atoi(argv[3]),fh=atoi(argv[4]),dw=fw*2,dh=fh*2;
 		std::vector<float> saved(size_t(fw)*fh),full(size_t(dw)*dh);
@@ -189,6 +277,11 @@ int main(int argc,char** argv) {
 					gActiveView=replaySlot;
 					gViews[replaySlot]=stored; gViews[replaySlot].used=true; gViews[replaySlot].path=argv[6];
 					gImgW=reference.w; gImgH=reference.h; gOverlayPath=argv[6];
+					if (expectRefusal || expectFit) {
+						// Use a real reference entry so the subject-mask fallback can run.
+						gReferences[replaySlot].entries = {gViews[replaySlot]};
+						gReferences[replaySlot].maskIds = {0};
+					}
 					for(size_t i=0;i<full.size();++i) gKeyShare[i]=full[i]==32608?255:0;
 					if(palette) for(int y=0;y<dh;++y) for(int x=0;x<336;++x) gKeyShare[y*dw+x]=128;
 					gOverlay.offX=caseOff[0]; gOverlay.offY=caseOff[1]; gOverlay.fix=caseFix;
@@ -212,12 +305,20 @@ int main(int argc,char** argv) {
 								fwrite(mapping,sizeof mapping,1,fields);fclose(fields);
 							}
 					}
+					const auto placementBefore = AdjustNow();
+					const auto undoBefore = gViews[replaySlot].undo.size();
 					const int result=AutoFitOnOverlay();
 					Check(gOverlay.px==cameraBefore.px && gOverlay.py==cameraBefore.py && gOverlay.ratio==cameraBefore.ratio &&
 						memcmp(&gTestCam,&axesBefore,sizeof axesBefore)==0,
 						"Auto Fit leaves camera position, zoom and orientation unchanged");
 					printf("Actual reference fit result %d, width %.3f%%, x %.3f, y %.3f, turn %.3f\n",result,
 						100*gOverlay.imgSX,gOverlay.imgX,gOverlay.imgY,gOverlay.imgRot);
+					if (expectRefusal) {
+						Check(result == -11 && AdjustNow() == placementBefore && gViews[replaySlot].undo.size() == undoBefore,
+							"ambiguous reference is refused without applying placement or adding an undo step");
+						printf("%d failures\n", failures);
+						return failures ? 1 : 0;
+					}
 					if(hasBench) {
 						// The case's own benchmark. Refusing is acceptable; applying
 						// a placement away from it is not.
@@ -227,8 +328,9 @@ int main(int argc,char** argv) {
 						const double turnError=fabs(gOverlay.imgRot-bench[3]);
 						printf("Case benchmark error: scale %.4f percentage points, x %.3f document pixels, y %.3f document pixels, turn %.4f degrees\n",
 							scaleError,xError,yError,turnError);
-						Check(result!=1 || (scaleError<2 && xError<4 && yError<4 && turnError<1),
-							"case: Auto Fit lands within 2 percent, 4 projected document pixels and 1 degree of the benchmark, or refuses");
+						const bool near = scaleError<2 && xError<4 && yError<4 && turnError<1;
+						Check(result == 1 ? near : !expectFit,
+							expectFit ? "case: Auto Fit applies the benchmark placement" : "case: Auto Fit lands near the benchmark or refuses");
 						// From rough starting placements (a user's first drag): near
 						// the benchmark, or refused, or left where it was.
 						const double starts[][4]={{1.08,15,-10,2},{.92,-15,10,-2},{1.15,-30,25,0},{.85,40,-30,3},{1.3,80,60,-5}};
@@ -242,7 +344,9 @@ int main(int argc,char** argv) {
 							const bool near=se<2 && xe<4 && ye<4 && te<1, stayed=AdjustNow()==start;
 							printf("Start %+.0f%% %+.0f %+.0f %+.0f: result %d, error %.3f pts %.2f %.2f px %.3f deg%s\n",(p[0]-1)*100,p[1],p[2],p[3],r,se,xe,ye,te,
 								near?" (near)":stayed?" (unchanged)":" (MOVED AWAY)");
-							Check(r!=1 || near || stayed,"case: from a rough start Auto Fit lands near the benchmark, refuses, or leaves the image");
+							Check(expectFit ? r == 1 && near : r != 1 || near || stayed,
+								expectFit ? "case: Auto Fit applies the benchmark from a rough start" :
+								"case: from a rough start Auto Fit lands near the benchmark, refuses, or leaves the image");
 						}
 						printf("%d failures\n",failures);
 						return failures?1:0;
@@ -300,9 +404,9 @@ int main(int argc,char** argv) {
 					Check(noiseOK,"unrelated reference saved only in test scratch folder");
 					if(noiseOK) {
 						gOverlayPath=Utf8(gDataFolder+L"unrelated-reference.png");gViews[replaySlot].path=gOverlayPath;
-						const auto undoCount=gAdjustUndo.size();
+						const auto undoCount=gViews[replaySlot].undo.size();
 						const int rejected=AutoFitOnOverlay();
-						Check(rejected==-7 && AdjustNow()==fitted && gAdjustUndo.size()==undoCount,
+						Check(rejected==-7 && AdjustNow()==fitted && gViews[replaySlot].undo.size()==undoCount,
 							"unrelated image is rejected without moving the reference or adding an undo step");
 					}
 				}
