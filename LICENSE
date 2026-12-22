@@ -1,0 +1,193 @@
+Jef - End User Licence Agreement
+
+Copyright (c) 2026 Samuel Frisby. All rights reserved.
+
+Jef (the plugin script, the helper DLL, its source code, documentation and
+all other files distributed with it, together "the Software") is owned by
+Samuel Frisby ("the Author") and is licensed, not sold. By installing,
+copying or using the Software you agree to this agreement. If you do not
+agree, do not install or use the Software. In this agreement, "you" means
+the individual or organisation holding the licence. An organisation
+includes a business, educational institution, charity or other entity.
+If you acquire a licence on behalf of an organisation, you confirm that
+you are authorised to accept this agreement on its behalf.
+
+1. Licences
+
+   (a) Purchased licence. An individual or an organisation may purchase
+       and hold a licence. On purchase, the Author grants you a perpetual,
+       non-exclusive, non-transferable licence for one designated user to
+       install and use the Software for personal, educational or
+       commercial work. An individual licence holder is the designated
+       user. An organisation designates one of its staff members,
+       contractors, students or volunteers as the user.
+
+       The designated user may install and use the Software on computers
+       owned or controlled by the licence holder or designated user, or
+       on other computers where the owner permits such installation and
+       use.
+
+       An organisation must hold one licence for each person it
+       authorises to use the Software. It may permanently reassign a
+       licence to another of its staff members, contractors, students or
+       volunteers, provided the previous designated user ceases using the
+       Software under that licence and their access under it is withdrawn.
+       A licence may not be shared, pooled or temporarily rotated between
+       different users.
+
+       An organisation may authorise its IT staff or service providers
+       to install, update, configure and manage the Software for its
+       designated users. A separate licence is not required solely for
+       these administrative tasks. The organisation is responsible for
+       ensuring its designated users and administrators comply with this
+       agreement.
+
+       The licence continues unless it ends under section 5.
+
+   (b) Test licence. Before and while the Software is sold, the Author may
+       personally invite people to test it. If the Author has invited you
+       (by email, message or in person), you have a free, non-exclusive,
+       non-transferable licence to install and use the Software on
+       computers you own or control, to test it and to use it in your own
+       work while you do. A test licence is personal to you: an invitation
+       to someone else does not cover you, and being able to download the
+       Software does not mean you are invited. The test licence ends when
+       the Author tells you it has ended, by message or by a notice in the
+       Software's README or release page. When it ends, section 5's
+       obligations on ending apply, and you need a purchased licence to
+       keep using the Software. Test versions may be unfinished and may
+       change or stop working.
+
+   You may make the copies needed to install and use the Software as your
+   licence allows, and reasonable backup copies for your own use.
+
+   The Author claims no ownership rights in artwork, models or images
+   created using the Software. Ownership of that work is determined by
+   applicable law and any agreements between the creator and their
+   employer, client, educational institution or other parties.
+
+   Feedback, bug reports and suggestions you send the Author may be used to
+   improve the Software, without payment or obligation to you.
+
+2. Restrictions
+
+   Unless the Author has agreed otherwise in writing, and except as
+   section 1 allows, you may not:
+
+   (a) copy, share, sell, rent, lend, sublicense or otherwise distribute
+       the Software, in whole or in part, or give anyone else access to it;
+   (b) modify, translate, decompile, disassemble or reverse-engineer the
+       Software, or create works derived from it, except to the extent that
+       applicable law expressly allows this despite this restriction;
+   (c) remove or change any copyright notice, licence text or other notice
+       in the Software; or
+   (d) use the Software, or any of its source code, to develop a competing
+       product. This does not stop you from independently developing your
+       own software.
+
+3. Ownership
+
+   The Author keeps all rights, title and interest in the Software,
+   including all copyright and other intellectual property rights. Any
+   rights not expressly granted in this agreement are reserved.
+
+4. Updates
+
+   A purchased licence covers the version supplied at purchase and any
+   updates made available to you under that licence. The Author will
+   provide any updates or support agreed at purchase or required by
+   applicable law. Other updates, upgrades and support are at the Author's
+   discretion and may be offered separately.
+
+   Updates the Author provides to you are covered by this agreement unless
+   they come with their own terms.
+
+5. Termination
+
+   The Author may end your licence by written notice if you materially
+   breach this agreement and, where the breach can be put right, you do not
+   put it right within 14 days of being asked to. A test licence also ends
+   as section 1(b) says. When a licence ends, all use and access under
+   that licence must cease. You must delete all copies you hold, except
+   those needed for any other valid licences you hold. Sections 2, 3, 7,
+   8 and 11 continue to apply after it ends.
+
+6. Your statutory rights and refunds
+
+   Nothing in this agreement excludes or restricts any statutory rights or
+   remedies that cannot lawfully be excluded or restricted, including
+   your rights as a consumer about the quality, fitness for purpose and
+   description of digital content and any applicable rights to cancel,
+   obtain a repair or replacement, a price reduction or a refund.
+   Sections 7 and 8 apply only as far as the law allows.
+
+   Purchases are final unless a cancellation or refund is required by
+   applicable law or provided for by the refund policy of the seller or
+   marketplace through which you purchased the Software. The Author does
+   not offer a separate voluntary refund policy.
+
+   Cancellation and refund requests should be directed to the applicable
+   seller or marketplace. If a purchase is cancelled or fully refunded,
+   the affected licence ends and section 5 applies, as far as the law
+   allows.
+
+7. No other warranty
+
+   Apart from the rights in section 6, the Software is provided "as is",
+   without warranty of any kind, express or implied, including warranties
+   of merchantability, fitness for a particular purpose and
+   non-infringement. Keep backups of your work.
+
+8. Limitation of liability
+
+   To the fullest extent the law allows, the Author is not liable for any
+   indirect, incidental, special or consequential damages, or for loss of
+   data, work, profits or business, arising from the use of or inability
+   to use the Software, even if advised of the possibility of such damages.
+   Under a purchased licence, the Author's total liability under this
+   agreement is limited to the amount you paid for the Software. Under a
+   test licence, it is limited as far as the law allows. Nothing in this
+   agreement limits liability for death or personal injury caused by
+   negligence, for fraud, or any other liability that cannot be limited by
+   law. The exclusions and limitations in this section are subject to
+   any applicable reasonableness requirements under the Unfair Contract
+   Terms Act 1977.
+
+9. Public repository
+
+   The Software's source may be published in a public repository on
+   GitHub. GitHub's terms of service let users view that repository and
+   fork it on GitHub. Except as GitHub's terms of service or applicable law
+   permit, publishing the Software there grants no rights. Only a licence
+   under section 1 lets you install or use the Software, and it grants only
+   the rights that section states.
+
+   Versions of Jef (and of JRef, its earlier name) up to and including
+   version 1.5.2, where they were distributed under the Apache License
+   2.0, remain under that licence. This agreement covers version 1.5.3 and
+   later versions.
+
+10. Third parties
+
+   ZBrush is a product of Maxon Computer GmbH. Jef is an independent plugin
+   and is not made, endorsed or supported by Maxon.
+
+   The Software uses Microsoft Windows system libraries and the Microsoft
+   Visual C++ runtime, which remain subject to Microsoft's own terms. If
+   any other third-party component is included in the Software, it remains
+   under its own licence and its copyright notices are kept with it.
+
+11. Governing law
+
+   This agreement is governed by the laws of England and Wales. This does
+   not take away any mandatory consumer protection, or any right to bring
+   proceedings in your own country, that the law of the country where you
+   live gives you.
+
+12. Entire agreement
+
+   This agreement and any additional terms agreed at purchase form the
+   entire agreement between you and the Author about the Software. If any
+   part of it is found unenforceable, the rest still applies.
+
+Contact: Samuel Frisby, Frissj@icloud.com
